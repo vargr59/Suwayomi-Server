@@ -69,12 +69,20 @@ jobs:
           GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx4g'
         run: ./gradlew server:shadowJar
 
-      - name: Find built JAR
+      - name: Find built JAR and extract JBR tag
         id: jar
         run: |
           JAR=$(find server/build -name "Suwayomi-Server-*.jar" | head -1)
           echo "path=$JAR" >> "$GITHUB_OUTPUT"
           echo "Found JAR: $JAR"
+
+          tmp="$(mktemp -d)"
+          (cd "$tmp"; jar xvf "$GITHUB_WORKSPACE/$JAR" META-INF/MANIFEST.MF)
+          JBR_TAG="$(grep X-JBR-Release "$tmp/META-INF/MANIFEST.MF" | sed 's/X-JBR-Release:\| //g' || true)"
+          [ -n "$JBR_TAG" ] || JBR_TAG="jbr-release-21.0.10b1163.108"
+          echo "jbr_tag=$JBR_TAG" >> "$GITHUB_OUTPUT"
+          echo "JBR release tag: $JBR_TAG"
+          rm -rf "$tmp"
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -94,6 +102,7 @@ jobs:
           push: true
           build-args: |
             JAR_FILE=${{ steps.jar.outputs.path }}
+            KCEF_RELEASE_URL=https://api.github.com/repos/JetBrains/JetBrainsRuntime/releases/tags/${{ steps.jar.outputs.jbr_tag }}
           tags: |
             ghcr.io/${{ github.repository_owner }}/suwayomi-server:latest
           platforms: linux/amd64

@@ -2,6 +2,7 @@ FROM eclipse-temurin:25.0.5.1_2-jre-noble
 
 ARG TARGETPLATFORM
 ARG JAR_FILE=server/build/Suwayomi-Server-*.jar
+ARG KCEF_RELEASE_URL
 
 RUN apt-get update && \
     apt-get -y install -y curl gettext-base unzip tini ca-certificates p11-kit && \
@@ -17,7 +18,7 @@ RUN apt-get update && \
         libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libegl1 xvfb \
         fonts-arphic-ukai fonts-arphic-uming fonts-ipafont-mincho fonts-ipafont-gothic fonts-unfonts-core \
         curl jq gawk findutils && \
-    /root/kcef_download.sh "" "$TARGETPLATFORM" && \
+    /root/kcef_download.sh "$KCEF_RELEASE_URL" "$TARGETPLATFORM" && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
