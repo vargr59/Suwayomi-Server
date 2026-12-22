@@ -1,0 +1,97 @@
+name: Build and Publish Docker Image
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  sync-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      has_changes: ${{ steps.sync.outputs.has_changes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync upstream
+        id: sync
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/Suwayomi/Suwayomi-Server.git || true
+          git fetch upstream master
+
+          BEFORE=$(git rev-parse HEAD)
+          git merge upstream/master --no-edit || {
+            echo "::error::Merge conflict with upstream. Manual rebase needed."
+            exit 1
+          }
+          AFTER=$(git rev-parse HEAD)
+
+          if [ "$BEFORE" != "$AFTER" ]; then
+            git push origin master
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-push:
+    needs: sync-upstream
+    if: needs.sync-upstream.outputs.has_changes == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build server JAR
+        run: ./gradlew server:shadowJar
+
+      - name: Find built JAR
+        id: jar
+        run: |
+          JAR=$(find server/build -name "Suwayomi-Server-*.jar" | head -1)
+          echo "path=$JAR" >> "$GITHUB_OUTPUT"
+          echo "Found JAR: $JAR"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          push: true
+          build-args: |
+            JAR_FILE=${{ steps.jar.outputs.path }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/suwayomi-server:latest
+          platforms: linux/amd64
