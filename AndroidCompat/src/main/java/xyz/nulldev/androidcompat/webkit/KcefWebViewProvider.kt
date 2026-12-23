@@ -59,6 +59,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -108,12 +109,15 @@ import org.chromium.content_public.browser.MessagePayload
 import org.chromium.content_public.browser.MessagePayloadType
 import org.koin.mp.KoinPlatformTools
 import java.awt.Rectangle
+import java.awt.event.InputEvent
+import java.awt.event.MouseEvent as AwtMouseEvent
 import java.io.BufferedWriter
 import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.net.URL
 import java.nio.ByteBuffer
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import javax.swing.JPanel
@@ -142,6 +146,12 @@ class KcefWebViewProvider(
     private var initialRequestData: InitialRequestData? = null
     private var documentScriptIdCounter = 1
 
+    @Volatile
+    private var cloudflareActive = false
+
+    @Volatile
+    private var lastPageTitle = ""
+
     private var kcefClient: CefClient? = null
     private var browser: CefBrowser? = null
     private val initLatch = CountDownLatch(1)
@@ -162,6 +172,53 @@ class KcefWebViewProvider(
         const val PAGE_WORLD_NAME = ""
 
         private const val PRELOAD_PAGE = "about:blank#suwayomipreloadingpage"
+
+        private const val CF_BYPASS_TIMEOUT_MS = 180_000L
+        private const val CF_MAX_CLICK_ATTEMPTS = 15
+
+        private const val STEALTH_JS =
+            "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+
+        private const val CF_DETECT_JS = """
+            (function() {
+                var t = document.title.toLowerCase();
+                if (t.indexOf('just a moment') !== -1 || t.indexOf('un instant') !== -1 ||
+                    t.indexOf('attention required') !== -1 || t.indexOf('checking your browser') !== -1) return 'true';
+                if (document.querySelector('iframe[src*="challenges.cloudflare.com"]')) return 'true';
+                if (document.querySelector('.cf-turnstile, [data-sitekey]')) return 'true';
+                return 'false';
+            })()
+        """
+
+        private const val FIND_TURNSTILE_JS = """
+            (function() {
+                var iframes = document.querySelectorAll('iframe');
+                for (var i = 0; i < iframes.length; i++) {
+                    var src = iframes[i].src || '';
+                    if (src.indexOf('challenges.cloudflare') !== -1 || src.indexOf('turnstile') !== -1) {
+                        var rect = iframes[i].getBoundingClientRect();
+                        if (rect.width > 20 && rect.height > 20) {
+                            return JSON.stringify({x: Math.round(rect.left + 25), y: Math.round(rect.top + rect.height / 2)});
+                        }
+                    }
+                }
+                var input = document.querySelector('input[name="cf-turnstile-response"]');
+                if (input && input.parentElement) {
+                    var r = input.parentElement.getBoundingClientRect();
+                    if (r.width > 20 && r.height > 20) {
+                        return JSON.stringify({x: Math.round(r.left + 25), y: Math.round(r.top + r.height / 2)});
+                    }
+                }
+                var divs = document.querySelectorAll('[class*="turnstile"], [class*="cf-turnstile"], [id*="turnstile"], [data-sitekey]');
+                for (var j = 0; j < divs.length; j++) {
+                    var r2 = divs[j].getBoundingClientRect();
+                    if (r2.width > 20 && r2.height > 20) {
+                        return JSON.stringify({x: Math.round(r2.left + 25), y: Math.round(r2.top + r2.height / 2)});
+                    }
+                }
+                return 'null';
+            })()
+        """
 
         private fun findHandler(): Lazy<InitBrowserHandler?> =
             runCatching { KoinPlatformTools.defaultContext().get() }.getOrNull()?.let { it.inject<InitBrowserHandler>() } ?: lazy { null }
@@ -246,6 +303,16 @@ class KcefWebViewProvider(
                         Log.v(TAG, "Successfully enabled page notifications: $res")
                     }.exceptionOrNull()?.let {
                         Log.e(TAG, "Failed to enable page notifications", it)
+                    }
+                    runCatching {
+                        val stealthArgs = buildJsonObject { put("source", STEALTH_JS) }
+                        browser.devToolsClient.executeDevToolsMethod(
+                            "Page.addScriptToEvaluateOnNewDocument",
+                            stealthArgs.toString(),
+                        ).await()
+                        Log.v(TAG, "Stealth script injected")
+                    }.exceptionOrNull()?.let {
+                        Log.e(TAG, "Failed to inject stealth script", it)
                     }
                     injectDocumentStartScripts()
                     setUserAgent()
@@ -344,7 +411,7 @@ class KcefWebViewProvider(
         }
     }
 
-    private class DisplayHandler : CefDisplayHandlerAdapter() {
+    private inner class DisplayHandler : CefDisplayHandlerAdapter() {
         override fun onConsoleMessage(
             browser: CefBrowser,
             level: CefSettings.LogSeverity,
@@ -370,6 +437,24 @@ class KcefWebViewProvider(
         ) {
             Log.v(TAG, "Status update: $value")
         }
+
+        override fun onTitleChange(
+            browser: CefBrowser,
+            title: String,
+        ) {
+            lastPageTitle = title
+            val tl = title.lowercase()
+            val isCf =
+                tl.contains("just a moment") || tl.contains("un instant") ||
+                    tl.contains("attention required") || tl.contains("checking your browser")
+            if (isCf && !cloudflareActive) {
+                cloudflareActive = true
+                Log.i(TAG, "Cloudflare challenge detected via title: $title")
+            } else if (!isCf && cloudflareActive) {
+                cloudflareActive = false
+                Log.i(TAG, "Cloudflare challenge resolved, title: $title")
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -383,6 +468,15 @@ class KcefWebViewProvider(
             val isMain = frame.isMain // preserve, since it may not be valid in handler anymore
             Log.d(TAG, "Load end $url (is main frame? $isMain)")
             if (url == PRELOAD_PAGE) return
+
+            if (isMain && isCloudflareChallengePage()) {
+                cloudflareActive = true
+                Log.i(TAG, "Cloudflare active — starting auto-bypass for $url")
+                backgroundScope.launch(Dispatchers.IO) {
+                    performCloudflareBypass()
+                }
+                return
+            }
 
             documentScripts.values.filter { it.type == ScriptType.DOCUMENT_END && it.matchesUrl(frame.url) }.forEach {
                 evaluateJavaScript(it.script, it.world)
@@ -1732,6 +1826,145 @@ class KcefWebViewProvider(
 
     fun clearAllOriginMatchedHeaders() {
         originMatchedHeaders.clear()
+    }
+
+    private fun isCloudflareChallengePage(): Boolean {
+        val tl = lastPageTitle.lowercase()
+        return cloudflareActive ||
+            tl.contains("just a moment") || tl.contains("un instant") ||
+            tl.contains("attention required") || tl.contains("checking your browser")
+    }
+
+    private suspend fun evaluateJsAsync(script: String): String {
+        val b = browser ?: return "null"
+        val future = CompletableFuture<String>()
+        b.evaluateJavaScript(script) { result ->
+            future.complete(result)
+        }
+        return future.await()
+    }
+
+    private suspend fun performCloudflareBypass() {
+        Log.i(TAG, "Starting Cloudflare auto-bypass")
+        val startTime = System.currentTimeMillis()
+        var clickAttempts = 0
+
+        delay(3000)
+
+        while (System.currentTimeMillis() - startTime < CF_BYPASS_TIMEOUT_MS && cloudflareActive) {
+            val isCF =
+                try {
+                    evaluateJsAsync(CF_DETECT_JS).trim('"') == "true"
+                } catch (e: Exception) {
+                    Log.w(TAG, "CF detection check failed", e)
+                    true
+                }
+            if (!isCF) {
+                Log.i(TAG, "Cloudflare challenge solved!")
+                cloudflareActive = false
+                return
+            }
+
+            if (clickAttempts < CF_MAX_CLICK_ATTEMPTS) {
+                val coordsJson =
+                    try {
+                        evaluateJsAsync(FIND_TURNSTILE_JS).trim('"')
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Turnstile search failed", e)
+                        "null"
+                    }
+                if (coordsJson != "null" && coordsJson.startsWith("{")) {
+                    try {
+                        val coords = Json.parseToJsonElement(coordsJson).jsonObject
+                        val x = coords["x"]!!.jsonPrimitive.int
+                        val y = coords["y"]!!.jsonPrimitive.int
+                        clickAttempts++
+                        Log.i(TAG, "Clicking Turnstile at ($x, $y), attempt $clickAttempts/$CF_MAX_CLICK_ATTEMPTS")
+                        sendHumanClick(x, y)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to parse Turnstile coordinates", e)
+                    }
+                    delay(3000 + (Math.random() * 2000).toLong())
+                } else {
+                    delay(1000)
+                }
+            }
+
+            delay(2000 + (Math.random() * 1000).toLong())
+        }
+
+        Log.w(TAG, "Cloudflare bypass timed out after ${(System.currentTimeMillis() - startTime) / 1000}s")
+        cloudflareActive = false
+    }
+
+    private fun sendHumanClick(
+        targetX: Int,
+        targetY: Int,
+    ) {
+        val b = browser ?: return
+        val component = b.uiComponent ?: JPanel()
+
+        val startX = 200 + (Math.random() * 300).toInt()
+        val startY = 200 + (Math.random() * 200).toInt()
+        val steps = 8 + (Math.random() * 7).toInt()
+
+        for (s in 0..steps) {
+            val t = s.toFloat() / steps
+            val ease = if (t < 0.5f) 2 * t * t else -1 + (4 - 2 * t) * t
+            val mx = (startX + (targetX - startX) * ease + (Math.random() - 0.5) * 3).toInt()
+            val my = (startY + (targetY - startY) * ease + (Math.random() - 0.5) * 3).toInt()
+            b.sendMouseEvent(
+                AwtMouseEvent(component, AwtMouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, mx, my, 0, false),
+            )
+            Thread.sleep(15 + (Math.random() * 30).toLong())
+        }
+
+        b.sendMouseEvent(
+            AwtMouseEvent(component, AwtMouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, targetX, targetY, 0, false),
+        )
+        Thread.sleep(50 + (Math.random() * 150).toLong())
+
+        b.sendMouseEvent(
+            AwtMouseEvent(
+                component,
+                AwtMouseEvent.MOUSE_PRESSED,
+                System.currentTimeMillis(),
+                InputEvent.BUTTON1_DOWN_MASK,
+                targetX,
+                targetY,
+                1,
+                false,
+                AwtMouseEvent.BUTTON1,
+            ),
+        )
+        Thread.sleep(40 + (Math.random() * 80).toLong())
+
+        b.sendMouseEvent(
+            AwtMouseEvent(
+                component,
+                AwtMouseEvent.MOUSE_RELEASED,
+                System.currentTimeMillis(),
+                0,
+                targetX,
+                targetY,
+                1,
+                false,
+                AwtMouseEvent.BUTTON1,
+            ),
+        )
+        b.sendMouseEvent(
+            AwtMouseEvent(
+                component,
+                AwtMouseEvent.MOUSE_CLICKED,
+                System.currentTimeMillis(),
+                0,
+                targetX,
+                targetY,
+                1,
+                false,
+                AwtMouseEvent.BUTTON1,
+            ),
+        )
     }
 
     private suspend fun injectDocumentStartScripts() {

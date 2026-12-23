@@ -223,6 +223,11 @@ object WebView : Websocket<String>() {
         override fun onAfterCreated(browser: CefBrowser) {
             val ua = System.getProperty("http.agent")
             logger.debug { "Setting user agent $ua" }
+            val stealthArgs = """{"source":"Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"}"""
+            browser.devToolsClient.executeDevToolsMethod("Page.addScriptToEvaluateOnNewDocument", stealthArgs).whenComplete { _, ex ->
+                if (ex != null) logger.warn(ex) { "Failed to inject stealth script" }
+                else logger.debug { "Stealth script injected" }
+            }
             val args = """
             {
                 "userAgent": ${Json.encodeToString(ua)}
@@ -276,6 +281,13 @@ object WebView : Websocket<String>() {
             value: String,
         ) {
             session.instances.findCtx(browser)?.handleStatusChange(value)
+        }
+
+        override fun onTitleChange(
+            browser: CefBrowser,
+            title: String,
+        ) {
+            session.instances.findCtx(browser)?.handleTitleChange(title)
         }
     }
 

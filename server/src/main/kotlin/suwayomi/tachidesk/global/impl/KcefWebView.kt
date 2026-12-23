@@ -10,10 +10,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Cookie
 import okhttp3.HttpUrl
 import org.cef.CefClient
@@ -28,9 +32,11 @@ import org.cef.network.CefCookie
 import org.cef.network.CefCookieManager
 import uy.kohesive.injekt.injectLazy
 import xyz.nulldev.androidcompat.webkit.dispose
+import xyz.nulldev.androidcompat.webkit.evaluateJavaScript
 import xyz.nulldev.androidcompat.webkit.evaluateJavaScriptDecoded
 import java.awt.Component
 import java.awt.HeadlessException
+import java.util.concurrent.CompletableFuture
 import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
@@ -66,11 +72,16 @@ class KcefWebView(
     private val logger = KotlinLogging.logger {}
     private val renderHandler = RenderHandler()
     private val frameScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val cfBypassScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val frameRequests = Channel<Unit>(Channel.CONFLATED)
     private var width = 1000
     private var height = 1000
     private var initialized = false
     private var initialUrl: String? = null
+
+    @Volatile
+    private var cloudflareActive = false
+
     val browser: CefBrowser
     val unacknowledgedFrames = AtomicInteger()
 
@@ -81,6 +92,12 @@ class KcefWebView(
 
     companion object {
         private val networkHelper: NetworkHelper by injectLazy()
+
+        private const val CF_DETECT_JS =
+            """(function(){try{return document.querySelector('#challenge-running, #challenge-stage, .cf-turnstile, [data-turnstile-callback], #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]') !== null ? 'true' : 'false'}catch(e){return 'false'}})()"""
+
+        private const val FIND_TURNSTILE_JS =
+            """(function(){try{var el=document.querySelector('iframe[src*="challenges.cloudflare.com"]');if(el){var r=el.getBoundingClientRect();if(r.width>0&&r.height>0)return JSON.stringify({x:Math.round(r.left+25),y:Math.round(r.top+r.height/2)})}var w=document.querySelector('.cf-turnstile, [data-turnstile-callback], #turnstile-wrapper');if(w){var r2=w.getBoundingClientRect();if(r2.width>0&&r2.height>0)return JSON.stringify({x:Math.round(r2.left+25),y:Math.round(r2.top+r2.height/2)})}var inp=document.querySelector('input[name="cf-turnstile-response"]');if(inp&&inp.parentElement){var r3=inp.parentElement.getBoundingClientRect();if(r3.width>0&&r3.height>0)return JSON.stringify({x:Math.round(r3.left+25),y:Math.round(r3.top+r3.height/2)})}return 'null'}catch(e){return 'null'}})()"""
 
         fun Cookie.toCefCookie(): CefCookie {
             val cookie = this
@@ -280,6 +297,7 @@ class KcefWebView(
 
     fun destroy() {
         frameScope.coroutineContext.cancelChildren()
+        cfBypassScope.coroutineContext.cancelChildren()
         flush()
         browser.dispose()
     }
@@ -362,6 +380,154 @@ class KcefWebView(
         logger.trace { "Load event: ${frame.name} - ${frame.url}" }
         if (httpStatusCode > 0 && frame.isMain) handleLoad(frame.url, httpStatusCode)
         flush()
+    }
+
+    fun handleTitleChange(title: String) {
+        val tl = title.lowercase()
+        val isCf =
+            tl.contains("just a moment") || tl.contains("un instant") ||
+                tl.contains("attention required") || tl.contains("checking your browser")
+        if (isCf && !cloudflareActive) {
+            cloudflareActive = true
+            logger.info { "Cloudflare challenge detected via title: $title" }
+            cfBypassScope.launch { performCloudflareBypass() }
+        } else if (!isCf && cloudflareActive) {
+            cloudflareActive = false
+            logger.info { "Cloudflare challenge resolved, title: $title" }
+        }
+    }
+
+    private suspend fun evaluateJsAsync(script: String): String {
+        val future = CompletableFuture<String>()
+        browser.evaluateJavaScript(script) { result ->
+            future.complete(result)
+        }
+        return future.await()
+    }
+
+    private suspend fun performCloudflareBypass() {
+        logger.info { "Starting Cloudflare auto-bypass" }
+        val startTime = System.currentTimeMillis()
+        val timeout = 180_000L
+        val maxClicks = 15
+        var clickAttempts = 0
+
+        delay(3000)
+
+        while (System.currentTimeMillis() - startTime < timeout && cloudflareActive) {
+            val isCF =
+                try {
+                    val result = evaluateJsAsync(CF_DETECT_JS)
+                    result.trim('"') == "true"
+                } catch (e: Exception) {
+                    logger.warn(e) { "CF detection check failed" }
+                    true
+                }
+            if (!isCF) {
+                logger.info { "Cloudflare challenge solved!" }
+                cloudflareActive = false
+                return
+            }
+
+            if (clickAttempts < maxClicks) {
+                val coordsJson =
+                    try {
+                        evaluateJsAsync(FIND_TURNSTILE_JS).trim('"')
+                    } catch (e: Exception) {
+                        logger.warn(e) { "Turnstile search failed" }
+                        "null"
+                    }
+                if (coordsJson != "null" && coordsJson.startsWith("{")) {
+                    try {
+                        val coords = Json.parseToJsonElement(coordsJson).jsonObject
+                        val x = coords["x"]!!.jsonPrimitive.float.toInt()
+                        val y = coords["y"]!!.jsonPrimitive.float.toInt()
+                        clickAttempts++
+                        logger.info { "Clicking Turnstile at ($x, $y), attempt $clickAttempts/$maxClicks" }
+                        sendHumanClick(x, y)
+                    } catch (e: Exception) {
+                        logger.warn(e) { "Failed to parse Turnstile coordinates" }
+                    }
+                    delay(3000 + (Math.random() * 2000).toLong())
+                } else {
+                    delay(1000)
+                }
+            }
+
+            delay(2000 + (Math.random() * 1000).toLong())
+        }
+
+        logger.warn { "Cloudflare bypass timed out after ${(System.currentTimeMillis() - startTime) / 1000}s" }
+        cloudflareActive = false
+    }
+
+    private fun sendHumanClick(
+        targetX: Int,
+        targetY: Int,
+    ) {
+        val component = browser.uiComponent ?: return
+
+        val startX = 200 + (Math.random() * 300).toInt()
+        val startY = 200 + (Math.random() * 200).toInt()
+        val steps = 8 + (Math.random() * 7).toInt()
+
+        for (s in 0..steps) {
+            val t = s.toFloat() / steps
+            val ease = if (t < 0.5f) 2 * t * t else -1 + (4 - 2 * t) * t
+            val mx = (startX + (targetX - startX) * ease + (Math.random() - 0.5) * 3).toInt()
+            val my = (startY + (targetY - startY) * ease + (Math.random() - 0.5) * 3).toInt()
+            browser.sendMouseEvent(
+                MouseEvent(component, MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, mx, my, 0, false),
+            )
+            Thread.sleep(15 + (Math.random() * 30).toLong())
+        }
+
+        browser.sendMouseEvent(
+            MouseEvent(component, MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, targetX, targetY, 0, false),
+        )
+        Thread.sleep(50 + (Math.random() * 150).toLong())
+
+        browser.sendMouseEvent(
+            MouseEvent(
+                component,
+                MouseEvent.MOUSE_PRESSED,
+                System.currentTimeMillis(),
+                InputEvent.BUTTON1_DOWN_MASK,
+                targetX,
+                targetY,
+                1,
+                false,
+                MouseEvent.BUTTON1,
+            ),
+        )
+        Thread.sleep(40 + (Math.random() * 80).toLong())
+
+        browser.sendMouseEvent(
+            MouseEvent(
+                component,
+                MouseEvent.MOUSE_RELEASED,
+                System.currentTimeMillis(),
+                0,
+                targetX,
+                targetY,
+                1,
+                false,
+                MouseEvent.BUTTON1,
+            ),
+        )
+        browser.sendMouseEvent(
+            MouseEvent(
+                component,
+                MouseEvent.MOUSE_CLICKED,
+                System.currentTimeMillis(),
+                0,
+                targetX,
+                targetY,
+                1,
+                false,
+                MouseEvent.BUTTON1,
+            ),
+        )
     }
 
     fun handleLoadError(
