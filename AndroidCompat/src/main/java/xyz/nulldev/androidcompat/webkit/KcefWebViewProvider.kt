@@ -226,6 +226,21 @@ class KcefWebViewProvider(
             })()
         """
 
+        private const val PROBE_JS = """
+            (function() {
+                var main = document.querySelector('main');
+                var links = main ? main.querySelectorAll('a[href^="/serie/"]') : [];
+                var withCover = 0;
+                for (var i = 0; i < links.length; i++) if (links[i].querySelector('img, video[poster]')) withCover++;
+                return JSON.stringify({
+                    title: document.title, ready: document.readyState, visibility: document.visibilityState,
+                    viewport: innerWidth + 'x' + innerHeight, main: !!main, serieLinks: links.length, withCover: withCover,
+                    images: document.images.length, anyserie: document.querySelectorAll('a[href*="/serie/"]').length,
+                    body: (document.body ? document.body.innerText.length : -1)
+                });
+            })()
+        """
+
         private fun findHandler(): Lazy<InitBrowserHandler?> =
             runCatching { KoinPlatformTools.defaultContext().get() }.getOrNull()?.let { it.inject<InitBrowserHandler>() } ?: lazy { null }
 
@@ -429,7 +444,11 @@ class KcefWebViewProvider(
             source: String,
             line: Int,
         ): Boolean {
-            Log.v(TAG, "$source:$line[$level]: $message")
+            if (level == CefSettings.LogSeverity.LOGSEVERITY_ERROR || level == CefSettings.LogSeverity.LOGSEVERITY_WARNING) {
+                Log.i(TAG, "Console $level $source:$line: ${message.take(300)}")
+            } else {
+                Log.v(TAG, "$source:$line[$level]: $message")
+            }
             return true
         }
 
@@ -503,6 +522,19 @@ class KcefWebViewProvider(
             }
 
             finishLoad(url, isMain, httpStatusCode)
+            if (isMain && url.startsWith("http")) probePage(url)
+        }
+
+        // Diagnostic: what a source's page really renders, to compare with what its reader expects
+        private fun probePage(url: String) {
+            backgroundScope.launch(Dispatchers.IO) {
+                for (wait in listOf(2000L, 5000L, 10000L)) {
+                    delay(wait)
+                    val snapshot =
+                        runCatching { evaluateJsAsync(PROBE_JS) }.getOrElse { "probe failed: ${it.message}" }
+                    Log.i(TAG, "Page probe +${wait}ms $url -> $snapshot")
+                }
+            }
         }
 
         private fun finishLoad(
