@@ -96,6 +96,7 @@ import org.cef.handler.CefResourceHandler
 import org.cef.handler.CefResourceHandlerAdapter
 import org.cef.handler.CefResourceRequestHandler
 import org.cef.handler.CefResourceRequestHandlerAdapter
+import org.cef.input.CefTouchEvent
 import org.cef.misc.BoolRef
 import org.cef.misc.IntRef
 import org.cef.misc.StringRef
@@ -1707,6 +1708,25 @@ class KcefWebViewProvider(
                         mouse(AwtMouseEvent.MOUSE_MOVED)
                         mouse(AwtMouseEvent.MOUSE_PRESSED, InputEvent.BUTTON1_DOWN_MASK, AwtMouseEvent.BUTTON1)
                         mouse(AwtMouseEvent.MOUSE_RELEASED, 0, AwtMouseEvent.BUTTON1)
+                        // The source's pages are served to a phone, so their controls listen for touch, not a mouse:
+                        // replay the tap as a real finger press and release too, so those touch handlers fire
+                        fun tap(type: CefTouchEvent.EventType) =
+                            browser.sendTouchEvent(
+                                CefTouchEvent(
+                                    0,
+                                    x,
+                                    y,
+                                    10.0f,
+                                    10.0f,
+                                    0.0f,
+                                    1.0f,
+                                    type,
+                                    0,
+                                    CefTouchEvent.PointerType.TOUCH,
+                                ),
+                            )
+                        tap(CefTouchEvent.EventType.PRESSED)
+                        tap(CefTouchEvent.EventType.RELEASED)
                     } else if (touchScrolling) {
                         // One instant scroll by the whole distance, done before the source reads the page or taps again:
                         // scrolling as the finger moved left scrolls still running, or animating, when it next tapped
