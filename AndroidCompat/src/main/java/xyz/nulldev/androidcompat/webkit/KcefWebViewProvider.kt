@@ -64,6 +64,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -189,6 +190,9 @@ class KcefWebViewProvider(
 
         // How far a finger may roll during a tap, in CSS pixels
         private const val TOUCH_SLOP = 8f
+
+        // How long a source's swipe may wait for the page to scroll
+        private const val SCROLL_TIMEOUT_MS = 2_000L
         private const val CF_MAX_CLICK_ATTEMPTS = 15
 
         private val STEALTH_JS: String by lazy {
@@ -1682,15 +1686,7 @@ class KcefWebViewProvider(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val start = touchStart ?: return true
-                    val last = touchLast ?: start
                     if (!touchScrolling && hypot(x - start.first, y - start.second) > TOUCH_SLOP) touchScrolling = true
-                    if (touchScrolling) {
-                        val dx = last.first - x
-                        val dy = last.second - y
-                        backgroundScope.launch(Dispatchers.IO) {
-                            runCatching { evaluateIsolatedAsync("window.scrollBy($dx, $dy)") }
-                        }
-                    }
                     touchLast = x to y
                 }
                 MotionEvent.ACTION_UP -> {
@@ -1701,7 +1697,22 @@ class KcefWebViewProvider(
                         mouse(AwtMouseEvent.MOUSE_PRESSED, InputEvent.BUTTON1_DOWN_MASK, AwtMouseEvent.BUTTON1)
                         mouse(AwtMouseEvent.MOUSE_RELEASED, 0, AwtMouseEvent.BUTTON1)
                     } else if (touchScrolling) {
-                        Log.i(TAG, "Source swipe from ${touchStart?.second} to $y")
+                        // One instant scroll by the whole distance, done before the source reads the page or taps again:
+                        // scrolling as the finger moved left scrolls still running, or animating, when it next tapped
+                        val start = touchStart!!
+                        val dx = start.first - x
+                        val dy = start.second - y
+                        val scrolled =
+                            runBlocking {
+                                withTimeoutOrNull(SCROLL_TIMEOUT_MS) {
+                                    runCatching {
+                                        evaluateIsolatedAsync(
+                                            "(function(){window.scrollBy({left:$dx,top:$dy,behavior:'instant'});return Math.round(scrollY)})()",
+                                        )
+                                    }.getOrNull()
+                                }
+                            }
+                        Log.i(TAG, "Source swipe by $dy, page now at $scrolled")
                     }
                     touchStart = null
                     touchLast = null
