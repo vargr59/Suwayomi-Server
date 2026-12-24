@@ -176,8 +176,10 @@ class KcefWebViewProvider(
         private const val CF_BYPASS_TIMEOUT_MS = 180_000L
         private const val CF_MAX_CLICK_ATTEMPTS = 15
 
-        private const val STEALTH_JS =
-            "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+        private val STEALTH_JS: String by lazy {
+            KcefWebViewProvider::class.java.getResource("/stealth.js")?.readText()
+                ?: "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+        }
 
         private const val CF_DETECT_JS = """
             (function() {

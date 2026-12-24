@@ -7,6 +7,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.cef.CefClient
 import org.cef.CefSettings
 import org.cef.browser.CefBrowser
@@ -223,7 +225,9 @@ object WebView : Websocket<String>() {
         override fun onAfterCreated(browser: CefBrowser) {
             val ua = System.getProperty("http.agent")
             logger.debug { "Setting user agent $ua" }
-            val stealthArgs = """{"source":"Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"}"""
+            val stealthJs = WebView::class.java.getResource("/stealth.js")?.readText()
+                ?: "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+            val stealthArgs = buildJsonObject { put("source", stealthJs) }.toString()
             browser.devToolsClient.executeDevToolsMethod("Page.addScriptToEvaluateOnNewDocument", stealthArgs).whenComplete { _, ex ->
                 if (ex != null) logger.warn(ex) { "Failed to inject stealth script" }
                 else logger.debug { "Stealth script injected" }
