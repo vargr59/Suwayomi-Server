@@ -87,6 +87,7 @@ import org.cef.handler.CefLoadHandlerAdapter
 import org.cef.handler.CefMessageRouterHandlerAdapter
 import org.cef.handler.CefPermissionHandler
 import org.cef.handler.CefRenderHandlerAdapter
+import org.cef.handler.CefScreenInfo
 import org.cef.handler.CefRequestHandler
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.handler.CefResourceHandler
@@ -108,6 +109,7 @@ import org.chromium.android_webview.WebMessageListener
 import org.chromium.content_public.browser.MessagePayload
 import org.chromium.content_public.browser.MessagePayloadType
 import org.koin.mp.KoinPlatformTools
+import java.awt.Point
 import java.awt.Rectangle
 import java.awt.event.InputEvent
 import java.awt.event.MouseEvent as AwtMouseEvent
@@ -167,8 +169,12 @@ class KcefWebViewProvider(
         const val QUERY_FN = "__\$_suwayomiQuery"
         const val QUERY_CANCEL_FN = "__\$_suwayomiQueryCancel"
 
-        private val WIDTH = 1280
-        private val HEIGHT = 2856
+        // A desktop window on a 1920x1080 screen: a viewport larger than the screen it reports is a bot tell
+        private val WIDTH = 1920
+        private val HEIGHT = 945
+        private const val SCREEN_WIDTH = 1920
+        private const val SCREEN_HEIGHT = 1080
+        private const val TASKBAR_HEIGHT = 40
 
         const val WEBMESSAGE_FN = "__\$_suwayomiWebmessage"
         const val WEBMESSAGE_CANCEL_FN = "__\$_suwayomiWebmessageCancel"
@@ -989,6 +995,27 @@ class KcefWebViewProvider(
 
     private class RenderHandler : CefRenderHandlerAdapter() {
         override fun getViewRect(browser: CefBrowser): Rectangle = Rectangle(0, 0, WIDTH, HEIGHT)
+
+        override fun getScreenInfo(
+            browser: CefBrowser,
+            screenInfo: CefScreenInfo,
+        ): Boolean {
+            screenInfo.Set(
+                1.0,
+                24,
+                8,
+                false,
+                Rectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT),
+                Rectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT - TASKBAR_HEIGHT),
+            )
+            return true
+        }
+
+        // The window sits below the browser's toolbar, as a real one would
+        override fun getScreenPoint(
+            browser: CefBrowser,
+            viewPoint: Point,
+        ): Point = Point(viewPoint.x, viewPoint.y + (SCREEN_HEIGHT - TASKBAR_HEIGHT - HEIGHT))
 
         override fun onPaint(
             browser: CefBrowser,
