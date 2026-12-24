@@ -53,6 +53,7 @@ import android.webkit.WebViewProvider.ViewDelegate
 import android.webkit.WebViewRenderProcess
 import android.webkit.WebViewRenderProcessClient
 import com.android.webview.chromium.Profile
+import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -94,7 +95,6 @@ import org.cef.handler.CefResourceHandler
 import org.cef.handler.CefResourceHandlerAdapter
 import org.cef.handler.CefResourceRequestHandler
 import org.cef.handler.CefResourceRequestHandlerAdapter
-import org.cef.input.CefTouchEvent
 import org.cef.misc.BoolRef
 import org.cef.misc.IntRef
 import org.cef.misc.StringRef
@@ -184,6 +184,9 @@ class KcefWebViewProvider(
         private const val PRELOAD_PAGE = "about:blank#suwayomipreloadingpage"
 
         private const val CF_BYPASS_TIMEOUT_MS = 45_000L
+
+        // How far a finger may roll during a tap, in CSS pixels
+        private const val TOUCH_SLOP = 8f
         private const val CF_MAX_CLICK_ATTEMPTS = 15
 
         private val STEALTH_JS: String by lazy {
@@ -1647,37 +1650,65 @@ class KcefWebViewProvider(
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean = throw RuntimeException("Stub!")
 
+        // Where the current finger went down and last was, in CSS pixels, and whether it moved far enough to scroll
+        private var touchStart: Pair<Float, Float>? = null
+        private var touchLast: Pair<Float, Float>? = null
+        private var touchScrolling = false
+
+        // The off-screen browser doesn't turn touches into taps or scrolls reliably, so a finger is replayed the way a
+        // desktop user would do the same: a tap becomes a mouse click, a swipe scrolls the page by the distance moved.
         override fun onTouchEvent(ev: MotionEvent): Boolean {
             val browser = browser ?: return false
-            val type =
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> CefTouchEvent.EventType.PRESSED
-                    MotionEvent.ACTION_MOVE -> CefTouchEvent.EventType.MOVED
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> CefTouchEvent.EventType.RELEASED
-                    MotionEvent.ACTION_CANCEL -> CefTouchEvent.EventType.CANCELLED
-                    else -> return false
-                }
-            // a move reports every pointer, the other actions only concern one
-            val pointers = if (type == CefTouchEvent.EventType.MOVED) 0 until ev.pointerCount else ev.actionIndex..ev.actionIndex
             // the view gets physical pixels, the browser expects them in its own (css) pixels
             val density = view.resources.displayMetrics.density
-            if (type == CefTouchEvent.EventType.PRESSED) Log.i(TAG, "Source touch at (${ev.x / density}, ${ev.y / density})")
-            for (i in pointers) {
-                browser.sendTouchEvent(
-                    CefTouchEvent(
-                        ev.getPointerId(i),
-                        ev.getX(i) / density,
-                        ev.getY(i) / density,
-                        // Android reports the full length of the contact area's axes, the browser wants radii
-                        ev.getTouchMajor(i) / density / 2,
-                        ev.getTouchMinor(i) / density / 2,
-                        ev.getOrientation(i),
-                        ev.getPressure(i),
-                        type,
-                        0,
-                        CefTouchEvent.PointerType.TOUCH,
-                    ),
-                )
+            val x = ev.x / density
+            val y = ev.y / density
+            val component = browser.uiComponent ?: JPanel()
+            fun mouse(
+                id: Int,
+                modifiers: Int = 0,
+                button: Int = AwtMouseEvent.NOBUTTON,
+            ) = browser.sendMouseEvent(
+                AwtMouseEvent(component, id, System.currentTimeMillis(), modifiers, x.toInt(), y.toInt(), 1, false, button),
+            )
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchStart = x to y
+                    touchLast = x to y
+                    touchScrolling = false
+                    mouse(AwtMouseEvent.MOUSE_MOVED)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val start = touchStart ?: return true
+                    val last = touchLast ?: start
+                    if (!touchScrolling && hypot(x - start.first, y - start.second) > TOUCH_SLOP) touchScrolling = true
+                    if (touchScrolling) {
+                        val dx = last.first - x
+                        val dy = last.second - y
+                        backgroundScope.launch(Dispatchers.IO) {
+                            runCatching { evaluateIsolatedAsync("window.scrollBy($dx, $dy)") }
+                        }
+                    }
+                    touchLast = x to y
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (touchStart != null && !touchScrolling) {
+                        Log.i(TAG, "Source tap at ($x, $y)")
+                        mouse(AwtMouseEvent.MOUSE_MOVED)
+                        mouse(AwtMouseEvent.MOUSE_PRESSED, InputEvent.BUTTON1_DOWN_MASK, AwtMouseEvent.BUTTON1)
+                        mouse(AwtMouseEvent.MOUSE_RELEASED, 0, AwtMouseEvent.BUTTON1)
+                    } else if (touchScrolling) {
+                        Log.i(TAG, "Source swipe from ${touchStart?.second} to $y")
+                    }
+                    touchStart = null
+                    touchLast = null
+                    touchScrolling = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    touchStart = null
+                    touchLast = null
+                    touchScrolling = false
+                }
             }
             return true
         }
