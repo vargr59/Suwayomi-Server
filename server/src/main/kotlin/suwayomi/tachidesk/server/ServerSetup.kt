@@ -186,6 +186,9 @@ fun serverModule(applicationDirs: ApplicationDirs): Module =
 
 @OptIn(DelicateCoroutinesApi::class)
 fun applicationSetup() {
+    xyz.nulldev.androidcompat.webkit.DesktopIdentity
+        .setFromJcefVersion(BuildConfig.JCEF_VERSION)
+
     Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
         KotlinLogging.logger {}.error(throwable) { "unhandled exception" }
     }

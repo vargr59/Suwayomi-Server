@@ -58,9 +58,10 @@ object CefHelper {
                     JCefAppConfig
                         .getInstance(cefDir.toString(), false)
                         .apply {
+                            // Without a GPU, WebGL reports SwiftShader, which bot checks flag; Docker has none anyway
+                            if (!DesktopIdentity.isWindows) appArgsAsList.add("--disable-gpu")
                             appArgsAsList.addAll(
                                 arrayOf(
-                                    "--disable-gpu",
                                     "--mute-audio",
                                     // #1486 needed to be able to render without a window
                                     "--off-screen-rendering-enabled",

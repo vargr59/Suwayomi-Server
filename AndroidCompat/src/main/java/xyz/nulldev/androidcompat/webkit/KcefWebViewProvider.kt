@@ -2091,9 +2091,13 @@ class KcefWebViewProvider(
 
     private suspend fun setUserAgent() {
         val ua = settings.userAgentString ?: return
+        val useNative =
+            settings.getUserAgentMetadata() == null &&
+                (ua == DesktopIdentity.userAgent() || ua == KcefWebSettings.defaultUserAgent())
         val args =
             buildJsonObject {
-                put("userAgent", ua)
+                // An empty override restores Chromium's own UA and client hints, which match its fingerprint
+                put("userAgent", if (useNative) "" else ua)
                 settings.getUserAgentMetadata()?.let {
                     Log.d(TAG, "Using user-agent $ua with metadata $it")
                     put("userAgentMetadata", Json.encodeToJsonElement(it))

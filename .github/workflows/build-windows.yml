@@ -1,0 +1,125 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Build and Publish Docker Image"]
+    types: [completed]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # On workflow_run, only rebuild after the nightly upstream sync
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          path: master
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v6
+        with:
+          java-version: 25
+          distribution: 'zulu'
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Copy CI gradle.properties
+        run: |
+          mkdir -p ~/.gradle
+          cp master/.github/runner-files/ci-gradle.properties ~/.gradle/gradle.properties
+
+      - name: Build Jar
+        env:
+          ProductBuildType: "Preview"
+        working-directory: master
+        run: ./gradlew :server:shadowJar --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jar
+          path: master/server/build/*.jar
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: icon
+          path: master/server/src/main/resources/icon
+          if-no-files-found: error
+
+      - name: Tar scripts dir to maintain file permissions
+        run: tar -cvzf scripts.tar.gz -C master/ scripts/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scripts
+          path: scripts.tar.gz
+          if-no-files-found: error
+
+  jlink:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          java-version: 25
+          distribution: 'zulu'
+
+      - name: Package JRE
+        run: jlink --add-modules java.base,java.compiler,java.datatransfer,java.desktop,java.instrument,java.logging,java.management,java.naming,java.prefs,java.scripting,java.se,java.security.jgss,java.security.sasl,java.sql,java.transaction.xa,java.xml,jdk.attach,jdk.crypto.ec,jdk.jdi,jdk.management,jdk.net,jdk.unsupported,jdk.unsupported.desktop,jdk.zipfs,jdk.accessibility --output suwa --strip-debug --no-man-pages --no-header-files --compress=2
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-jre
+          path: suwa
+
+  bundle:
+    needs: [build, jlink]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: jar
+          path: server/build
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x64-jre
+          path: jre
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: icon
+          path: server/src/main/resources/icon
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: scripts
+
+      - name: Make windows-x64 release
+        run: |
+          mkdir upload
+          tar -xvpf scripts.tar.gz
+          scripts/bundler.sh -o upload/ windows-x64
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=windows-latest
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag -y || true
+          gh release create "$TAG" upload/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target master \
+            --title "Windows build ($(ls upload/*.zip | xargs -n1 basename | sed 's/-windows-x64.zip//'))" \
+            --notes "Windows build of this fork (Stub fix + Cloudflare fixes). Download the .msi (installer) or the .zip (portable, run 'Suwayomi Launcher.bat')."

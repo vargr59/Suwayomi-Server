@@ -49,10 +49,8 @@ class NetworkHelper(
     // Tachidesk <--
 
     private val userAgent =
-        MutableStateFlow(
-            "Mozilla/5.0 (Linux; Android 10; K) " +
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36",
-        )
+        // Must match the embedded Chromium, or Cloudflare rejects the WebView and its cf_clearance cookies
+        MutableStateFlow(xyz.nulldev.androidcompat.webkit.DesktopIdentity.userAgent())
     val userAgentFlow = userAgent.asStateFlow()
 
     fun defaultUserAgentProvider(): String = userAgent.value
