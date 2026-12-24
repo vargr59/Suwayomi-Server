@@ -378,7 +378,11 @@ class KcefWebViewProvider(
     ) : WebResourceRequest {
         override fun getUrl(): Uri = Uri.parse(request?.url)
 
-        override fun isForMainFrame(): Boolean = frame?.isMain ?: false
+        // Android only flags the main frame's own document; subresources the main frame loads are not "for" it
+        override fun isForMainFrame(): Boolean =
+            request?.resourceType?.let {
+                it == CefRequest.ResourceType.RT_MAIN_FRAME || it == CefRequest.ResourceType.RT_NAVIGATION_PRELOAD_MAIN_FRAME
+            } ?: (frame?.isMain ?: false)
 
         override fun isRedirect(): Boolean = redirect
 
