@@ -193,6 +193,9 @@ class KcefWebViewProvider(
 
         // How long a source's swipe may wait for the page to scroll
         private const val SCROLL_TIMEOUT_MS = 2_000L
+
+        // How long a visual state callback may wait for the page's next frame
+        private const val VISUAL_STATE_TIMEOUT_MS = 500L
         private const val CF_MAX_CLICK_ATTEMPTS = 15
 
         private val STEALTH_JS: String by lazy {
@@ -1293,11 +1296,19 @@ class KcefWebViewProvider(
         requestId: Long,
         callback: VisualStateCallback,
     ) {
-        // TODO: Implement this properly
-        // for now, we cannot implement this, since CEF does not expose RenderHost::InsertVisualStateCallback
-        // https://source.chromium.org/chromium/chromium/src/+/main:android_webview/browser/aw_contents.cc;l=1463-1470;drc=596efb9363f44340caa548d3fcfbfb8242abfec2
-        // At the moment, it is only used as a fast-path for turnstile resolution, with a timeout,
-        // so we can just not call the callback and be fine
+        // CEF does not expose RenderHost::InsertVisualStateCallback, so wait for the page's next frame instead:
+        // sources wait on this before they touch the page, and without an answer only their own timeout let them go on,
+        // a second late, after they had already read the page as it was before their last swipe
+        backgroundScope.launch(Dispatchers.IO) {
+            withTimeoutOrNull(VISUAL_STATE_TIMEOUT_MS) {
+                runCatching {
+                    evaluateIsolatedAsync(
+                        "new Promise(function(r){requestAnimationFrame(function(){requestAnimationFrame(function(){r(1)})})})",
+                    )
+                }
+            }
+            handler.post { callback.onComplete(requestId) }
+        }
     }
 
     override fun clearView(): Unit = throw RuntimeException("Stub!")
@@ -1713,6 +1724,7 @@ class KcefWebViewProvider(
                                 }
                             }
                         Log.i(TAG, "Source swipe by $dy, page now at $scrolled")
+                        probeTap(x, y)
                     }
                     touchStart = null
                     touchLast = null
@@ -2035,7 +2047,14 @@ class KcefWebViewProvider(
                 var buttons = main ? Array.prototype.slice.call(main.querySelectorAll('button')).slice(0, 12).map(function(b) {
                     return (b.textContent || '').trim().slice(0, 20) + (b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-current') ? '*' : '') + (b.getAttribute('data-state') ? '[' + b.getAttribute('data-state') + ']' : '');
                 }) : [];
+                var tabs = main ? Array.prototype.slice.call(main.querySelectorAll('div > button:first-child + button:last-child')).filter(function(b) {
+                    var n = b.parentElement.nextElementSibling; return n && n.matches('p, div');
+                }).slice(0, 4).map(function(b) {
+                    var r = b.getBoundingClientRect(); var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                    return describe(b.previousElementSibling) + '|' + describe(b) + ' @' + Math.round(cx) + ',' + Math.round(cy) + ' hit=' + describe(document.elementFromPoint(cx, cy));
+                }) : [];
                 return JSON.stringify({
+                    tabs: tabs,
                     hit: chain,
                     scrollY: Math.round(scrollY),
                     statusLinks: main ? main.querySelectorAll('a[href*="status="]').length : -1,
@@ -2073,6 +2092,7 @@ class KcefWebViewProvider(
                 put("expression", script)
                 put("contextId", contextId)
                 put("returnByValue", true)
+                put("awaitPromise", true)
             }
         val res = devTools.executeDevToolsMethod("Runtime.evaluate", evalArgs.toString()).await()
         val value =
