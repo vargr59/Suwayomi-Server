@@ -23,38 +23,17 @@ expath=/tmp/kcef/jcef
 mkdir -p "$expath"
 
 if [ ! -f "$arpath" ]; then
-  body="`curl -# -H 'accept: application/vnd.github+json' "$url" | jq -r '.body'`"
-  archive="`echo "$body" | gawk -F'|' '
-    function compare_sdk(i1, v1, i2, v2) {
-      # sort sdks last (https://github.com/DatL4g/KCEF/blob/0665269b7d6a91b0ee187f4432bb5be5ca41a112/kcef/src/main/kotlin/dev/datlag/kcef/KCEFBuilder.kt#L743-L755)
-      if (v1 ~ /sdk/ && v2 ~ /sdk/) return 0;
-      if (v1 ~ /sdk/) return 1;
-      if (v2 ~ /sdk/) return -1;
-      return 0;
-    }
-    BEGIN {
-      # ensure urls is an array
-      delete urls[0];
-      # parse os/arch tuple
-      match("'"$arch"'", /(.*)\/(.*)/, a);
-      os=a[1];
-      arch=a[2];
-      if (arch == "amd64") arch="x64";
-      if (arch == "arm64") arch="aarch64";
-    }
-    # for each line, check that the third table column contains a url and if so, extract it
-    # also need to check that it contains JCEF and matches the os/arch tuple
-    match($4, /(https?:\/\/|www.)[-a-zA-Z0-9+&@#\/%?=~_|!:.;]*[-a-zA-Z0-9+&@#/%=~_|]/, m) {
-      # if so, push to the urls array; there is no push function, so do this cursed construction
-      # arrays by convention start at 1, so do that
-      if (m[0] ~ /jcef/ && m[0] ~ os && m[0] ~ arch && m[0] ~ /\.tar\.gz$/) urls[length(urls)+1] = m[0];
-    }
-    END {
-      # now make sure sdk is sorted last, since we dont actually need the full sdk
-      asort(urls, sorted, "compare_sdk");
-      for (x in sorted) print sorted[x];
-    }
-  ' | head -n1`"
+  os="${arch%%/*}"
+  cpu="${arch#*/}"
+  [ "$cpu" = "amd64" ] && cpu="x64"
+  [ "$cpu" = "arm64" ] && cpu="aarch64"
+  # Like the server: any link in the release notes or among its assets, whatever table layout the notes use.
+  # The runtime (jbr_jcef) is preferred over the full SDK, and debug and musl builds are left out.
+  urls="`curl -# -H 'accept: application/vnd.github+json' "$url" | jq -r '.body // "", (.assets[]?.browser_download_url)' |
+    grep -oE '(https?://|www\.)[-a-zA-Z0-9+&@#/%?=~_|!:.;]*[-a-zA-Z0-9+&@#/%=~_|]' |
+    grep -i 'jcef' | grep -i -- "$os-$cpu" | grep -E '\.tar\.gz$' | grep -v -i -E 'debug|musl' || true`"
+  archive="`printf '%s\n' "$urls" | grep -v -i sdk | head -n1`"
+  [ -n "$archive" ] || archive="`printf '%s\n' "$urls" | head -n1`"
 
   if [ -z "$archive" ]; then
     echo "No suitable archive found on release page, so not downloading"
@@ -67,8 +46,9 @@ fi
 
 set -xe
 tar -C "$expath" -xf "$arpath"
-libfolder="`find "$expath" -type d -name lib`"
-releasefile="`find "$expath" -type f -name release`"
+# the runtime's own lib folder and release file, the shallowest ones in the archive
+libfolder="`find "$expath" -maxdepth 3 -type d -name lib | awk '{ print length, $0 }' | sort -n | head -n1 | cut -d' ' -f2-`"
+releasefile="`find "$expath" -maxdepth 3 -type f -name release | awk '{ print length, $0 }' | sort -n | head -n1 | cut -d' ' -f2-`"
 
 if [ -z "$libfolder" ] || [ -z "$releasefile" ]; then
   echo "lib folder not found in extracted archive, aborting"

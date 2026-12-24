@@ -155,7 +155,9 @@ if command -v Xvfb >/dev/null; then
     if [ ! -d /home/suwayomi/.local/share/Tachidesk/bin ]; then
       mkdir -p /home/suwayomi/.local/share/Tachidesk/bin
     fi
-    if [ ! -d /home/suwayomi/.local/share/Tachidesk/bin/kcef ] && [ ! -L /home/suwayomi/.local/share/Tachidesk/bin/kcef ]; then
+    # also replace an install of another version, or a download that broke off: the server would download it again
+    # into the data directory, which fails where the volume doesn't let files have their permissions changed
+    if ! cmp -s /home/suwayomi/.local/share/Tachidesk/bin/kcef/release /opt/kcef/jcef/release; then
       rm -rf /home/suwayomi/.local/share/Tachidesk/bin/kcef
       ln -s /opt/kcef/jcef /home/suwayomi/.local/share/Tachidesk/bin/kcef
     fi
