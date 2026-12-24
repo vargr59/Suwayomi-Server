@@ -187,6 +187,16 @@ class KcefWebViewProvider(
 
         private const val CF_CHALLENGE_HOST = "challenges.cloudflare.com"
 
+        // Only Cloudflare's own challenge page: a site's pages may hold a Turnstile widget of their own
+        private const val CF_PAGE_JS = """
+            (function() {
+                var t = document.title.toLowerCase();
+                if (t.indexOf('just a moment') !== -1 || t.indexOf('un instant') !== -1 ||
+                    t.indexOf('attention required') !== -1 || t.indexOf('checking your browser') !== -1) return 'true';
+                return window._cf_chl_opt ? 'true' : 'false';
+            })()
+        """
+
         private const val CF_DETECT_JS = """
             (function() {
                 var t = document.title.toLowerCase();
@@ -512,11 +522,31 @@ class KcefWebViewProvider(
             if (url == PRELOAD_PAGE) return
 
             val loadId = if (isMain) mainLoadCounter.incrementAndGet() else mainLoadCounter.get()
-            if (isMain && isCloudflareChallengePage()) {
+            if (!isMain || !url.startsWith("http")) {
+                finishLoad(url, isMain, httpStatusCode)
+                return
+            }
+            // Ask the page itself: once the challenge is passed, the real page must be reported at once,
+            // even while the bypass loop has not noticed yet
+            backgroundScope.launch(Dispatchers.IO) {
+                val onChallenge =
+                    runCatching { kotlinx.coroutines.withTimeoutOrNull(5000) { evaluateJsAsync(CF_PAGE_JS) } }
+                        .getOrNull()
+                        ?.let { it == "true" }
+                        ?: isCloudflareChallengePage()
+                if (mainLoadCounter.get() != loadId) return@launch
+                if (!onChallenge) {
+                    if (cloudflareActive) Log.i(TAG, "Cloudflare challenge passed, loaded $url")
+                    cloudflareActive = false
+                    cfBypassJob?.cancel()
+                    finishLoad(url, true, httpStatusCode)
+                    probePage(url)
+                    return@launch
+                }
                 cloudflareActive = true
                 if (cfBypassJob?.isActive == true) {
                     Log.i(TAG, "Cloudflare challenge reloaded, bypass already running: $url")
-                    return
+                    return@launch
                 }
                 Log.i(TAG, "Cloudflare challenge on $url, starting auto-bypass")
                 cfBypassJob =
@@ -524,18 +554,13 @@ class KcefWebViewProvider(
                         performCloudflareBypass()
                         // Solving normally navigates to the real page, which finishes on its own.
                         // If nothing loaded since, report this page so the source gets its callback
-                        // instead of timing out.
                         delay(3000)
                         if (mainLoadCounter.get() == loadId) {
                             Log.i(TAG, "No navigation after Cloudflare bypass, finishing $url")
                             finishLoad(url, true, httpStatusCode)
                         }
                     }
-                return
             }
-
-            finishLoad(url, isMain, httpStatusCode)
-            if (isMain && url.startsWith("http")) probePage(url)
         }
 
         // Diagnostic: what a source's page really renders, to compare with what its reader expects
