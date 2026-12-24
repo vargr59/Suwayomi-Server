@@ -185,6 +185,8 @@ class KcefWebViewProvider(
                 ?: "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
         }
 
+        private const val CF_CHALLENGE_HOST = "challenges.cloudflare.com"
+
         private const val CF_DETECT_JS = """
             (function() {
                 var t = document.title.toLowerCase();
@@ -888,8 +890,11 @@ class KcefWebViewProvider(
             Log.v(TAG, "Request ${request.method} ${request.url} is initial? $isInitialLoad")
             // NOTE: we should be calling this on the handler, since CEF calls us on its IO thread
             // but docs say "This method is called on a thread other than the UI thread" so should be fine
+            val requestHost = runCatching { URI(request.url).host }.getOrNull().orEmpty()
+            // Turnstile also talks to subdomains of its host; a source that blocks them leaves the challenge looping
+            val isChallengeRequest = requestHost == CF_CHALLENGE_HOST || requestHost.endsWith(".$CF_CHALLENGE_HOST")
             val response =
-                if (isInitialLoad) {
+                if (isInitialLoad || isChallengeRequest) {
                     null
                 } else {
                     viewClient.shouldInterceptRequest(
@@ -1920,7 +1925,14 @@ class KcefWebViewProvider(
         b.evaluateJavaScript(script) { result ->
             future.complete(result)
         }
-        return future.await()
+        return decodeJsResult(future.await())
+    }
+
+    // CEF hands the result back JSON-encoded: a returned string arrives quoted and escaped
+    private fun decodeJsResult(result: String?): String {
+        if (result == null) return "null"
+        if (!result.startsWith('"')) return result
+        return runCatching { Json.decodeFromString<String>(result) }.getOrDefault(result)
     }
 
     private suspend fun performCloudflareBypass() {

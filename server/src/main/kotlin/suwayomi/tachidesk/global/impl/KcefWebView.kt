@@ -402,7 +402,10 @@ class KcefWebView(
         browser.evaluateJavaScript(script) { result ->
             future.complete(result)
         }
-        return future.await()
+        // CEF hands the result back JSON-encoded: a returned string arrives quoted and escaped
+        val result = future.await() ?: return "null"
+        if (!result.startsWith('"')) return result
+        return runCatching { Json.decodeFromString<String>(result) }.getOrDefault(result)
     }
 
     private suspend fun performCloudflareBypass() {
