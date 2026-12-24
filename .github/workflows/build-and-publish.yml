@@ -100,6 +100,10 @@ jobs:
           context: .
           file: ./docker/Dockerfile
           push: true
+          # one manifest per image: an attestation and the index tying them together are package versions of their own,
+          # and pruning versions by count could delete the image while leaving the tag pointing at it
+          provenance: false
+          sbom: false
           secrets: |
             github_token=${{ secrets.GITHUB_TOKEN }}
           build-args: |
