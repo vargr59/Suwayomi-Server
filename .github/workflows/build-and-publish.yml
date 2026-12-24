@@ -100,6 +100,8 @@ jobs:
           context: .
           file: ./docker/Dockerfile
           push: true
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
           build-args: |
             JAR_FILE=${{ steps.jar.outputs.path }}
             KCEF_RELEASE_URL=https://api.github.com/repos/JetBrains/JetBrainsRuntime/releases/tags/${{ steps.jar.outputs.jbr_tag }}

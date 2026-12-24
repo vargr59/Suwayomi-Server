@@ -29,15 +29,28 @@ if [ ! -f "$arpath" ]; then
   [ "$cpu" = "arm64" ] && cpu="aarch64"
   # Like the server: any link in the release notes or among its assets, whatever table layout the notes use.
   # The runtime (jbr_jcef) is preferred over the full SDK, and debug and musl builds are left out.
-  urls="`curl -# -H 'accept: application/vnd.github+json' "$url" | jq -r '.body // "", (.assets[]?.browser_download_url)' |
+  # GitHub caps unauthenticated API calls per address, which shared build machines run out of: sign in when given a token
+  set -- -fsS -H 'accept: application/vnd.github+json'
+  if [ -s /run/secrets/github_token ]; then
+    set -- "$@" -H "authorization: Bearer `cat /run/secrets/github_token`"
+  fi
+  release=""
+  for attempt in 1 2 3 4; do
+    release="`curl "$@" "$url" || true`"
+    [ -n "$release" ] && break
+    echo "Could not read the release page (attempt $attempt), retrying"
+    sleep $((attempt * 10))
+  done
+  urls="`printf '%s' "$release" | jq -r '.body // "", (.assets[]?.browser_download_url)' |
     grep -oE '(https?://|www\.)[-a-zA-Z0-9+&@#/%?=~_|!:.;]*[-a-zA-Z0-9+&@#/%=~_|]' |
     grep -i 'jcef' | grep -i -- "$os-$cpu" | grep -E '\.tar\.gz$' | grep -v -i -E 'debug|musl' || true`"
   archive="`printf '%s\n' "$urls" | grep -v -i sdk | head -n1`"
   [ -n "$archive" ] || archive="`printf '%s\n' "$urls" | head -n1`"
 
   if [ -z "$archive" ]; then
-    echo "No suitable archive found on release page, so not downloading"
-    exit 0
+    # an image without it would download it into the data volume at startup, which some hosts refuse
+    echo "No suitable archive found on release page, failing the build"
+    exit 1
   fi
 
   echo "Found suitable JCEF release: $archive"

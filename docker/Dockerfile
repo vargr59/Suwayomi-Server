@@ -12,7 +12,8 @@ RUN apt-get update && \
 
 COPY docker/scripts/kcef_download.sh /root/kcef_download.sh
 
-RUN apt-get update && \
+RUN --mount=type=secret,id=github_token \
+    apt-get update && \
     apt-get -y install --no-install-recommends -y libxss1 libxext6 libxrender1 libxcomposite1 libxdamage1 libxkbcommon0 libxtst6 libxcursor1 \
         libglib2.0-0t64 libnss3 libdbus-1-3 libpango-1.0-0 libcairo2 libasound2t64 \
         libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libegl1 xvfb \
