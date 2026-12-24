@@ -1694,6 +1694,7 @@ class KcefWebViewProvider(
                 MotionEvent.ACTION_UP -> {
                     if (touchStart != null && !touchScrolling) {
                         Log.i(TAG, "Source tap at ($x, $y)")
+                        probeTap(x, y)
                         mouse(AwtMouseEvent.MOUSE_MOVED)
                         mouse(AwtMouseEvent.MOUSE_PRESSED, InputEvent.BUTTON1_DOWN_MASK, AwtMouseEvent.BUTTON1)
                         mouse(AwtMouseEvent.MOUSE_RELEASED, 0, AwtMouseEvent.BUTTON1)
@@ -2004,6 +2005,38 @@ class KcefWebViewProvider(
         return cloudflareActive ||
             tl.contains("just a moment") || tl.contains("un instant") ||
             tl.contains("attention required") || tl.contains("checking your browser")
+    }
+
+    // Temporary: what a source's tap hits and what the page shows a moment later
+    private fun probeTap(
+        x: Float,
+        y: Float,
+    ) {
+        val js = """
+            (function() {
+                var el = document.elementFromPoint($x, $y);
+                var main = document.querySelector('main');
+                var describe = function(e) { return e ? (e.tagName + (e.id ? '#' + e.id : '') + ' "' + (e.textContent || '').trim().slice(0, 40) + '"') : 'none'; };
+                var chain = [];
+                for (var e = el; e && chain.length < 4; e = e.parentElement) chain.push(describe(e));
+                var buttons = main ? Array.prototype.slice.call(main.querySelectorAll('button')).slice(0, 12).map(function(b) {
+                    return (b.textContent || '').trim().slice(0, 20) + (b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-current') ? '*' : '') + (b.getAttribute('data-state') ? '[' + b.getAttribute('data-state') + ']' : '');
+                }) : [];
+                return JSON.stringify({
+                    hit: chain,
+                    scrollY: Math.round(scrollY),
+                    statusLinks: main ? main.querySelectorAll('a[href*="status="]').length : -1,
+                    chapterLinks: main ? main.querySelectorAll('a[href*="/chapter/"]').length : -1,
+                    buttons: buttons,
+                    fields: main ? Array.prototype.slice.call(main.querySelectorAll('div > span:first-child + span')).slice(0, 8).map(function(v) { return (v.previousElementSibling.textContent || '').trim().slice(0, 20); }) : []
+                });
+            })()
+        """
+        backgroundScope.launch(Dispatchers.IO) {
+            Log.i(TAG, "Tap probe before: ${runCatching { evaluateIsolatedAsync(js) }.getOrElse { it.message }}")
+            delay(1000)
+            Log.i(TAG, "Tap probe after: ${runCatching { evaluateIsolatedAsync(js) }.getOrElse { it.message }}")
+        }
     }
 
     // Runs in a world of its own, like a WebView's content scripts: the challenge's scripts can't see or hook our reads
