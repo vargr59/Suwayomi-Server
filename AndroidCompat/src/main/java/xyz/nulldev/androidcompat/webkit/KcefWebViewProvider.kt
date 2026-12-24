@@ -152,6 +152,10 @@ class KcefWebViewProvider(
     @Volatile
     private var lastPageTitle = ""
 
+    @Volatile
+    private var cfBypassJob: kotlinx.coroutines.Job? = null
+    private val mainLoadCounter = java.util.concurrent.atomic.AtomicInteger()
+
     private var kcefClient: CefClient? = null
     private var browser: CefBrowser? = null
     private val initLatch = CountDownLatch(1)
@@ -173,7 +177,7 @@ class KcefWebViewProvider(
 
         private const val PRELOAD_PAGE = "about:blank#suwayomipreloadingpage"
 
-        private const val CF_BYPASS_TIMEOUT_MS = 180_000L
+        private const val CF_BYPASS_TIMEOUT_MS = 45_000L
         private const val CF_MAX_CLICK_ATTEMPTS = 15
 
         private val STEALTH_JS: String by lazy {
@@ -471,16 +475,38 @@ class KcefWebViewProvider(
             Log.d(TAG, "Load end $url (is main frame? $isMain)")
             if (url == PRELOAD_PAGE) return
 
+            val loadId = if (isMain) mainLoadCounter.incrementAndGet() else mainLoadCounter.get()
             if (isMain && isCloudflareChallengePage()) {
                 cloudflareActive = true
-                Log.i(TAG, "Cloudflare active — starting auto-bypass for $url")
-                backgroundScope.launch(Dispatchers.IO) {
-                    performCloudflareBypass()
+                if (cfBypassJob?.isActive == true) {
+                    Log.i(TAG, "Cloudflare challenge reloaded, bypass already running: $url")
+                    return
                 }
+                Log.i(TAG, "Cloudflare challenge on $url, starting auto-bypass")
+                cfBypassJob =
+                    backgroundScope.launch(Dispatchers.IO) {
+                        performCloudflareBypass()
+                        // Solving normally navigates to the real page, which finishes on its own.
+                        // If nothing loaded since, report this page so the source gets its callback
+                        // instead of timing out.
+                        delay(3000)
+                        if (mainLoadCounter.get() == loadId) {
+                            Log.i(TAG, "No navigation after Cloudflare bypass, finishing $url")
+                            finishLoad(url, true, httpStatusCode)
+                        }
+                    }
                 return
             }
 
-            documentScripts.values.filter { it.type == ScriptType.DOCUMENT_END && it.matchesUrl(frame.url) }.forEach {
+            finishLoad(url, isMain, httpStatusCode)
+        }
+
+        private fun finishLoad(
+            url: String,
+            isMain: Boolean,
+            httpStatusCode: Int,
+        ) {
+            documentScripts.values.filter { it.type == ScriptType.DOCUMENT_END && it.matchesUrl(url) }.forEach {
                 evaluateJavaScript(it.script, it.world)
             }
 
@@ -2094,6 +2120,7 @@ class KcefWebViewProvider(
         val useNative =
             settings.getUserAgentMetadata() == null &&
                 (ua == DesktopIdentity.userAgent() || ua == KcefWebSettings.defaultUserAgent())
+        Log.i(TAG, if (useNative) "Using Chromium's native user agent" else "Using custom user agent from source: $ua")
         val args =
             buildJsonObject {
                 // An empty override restores Chromium's own UA and client hints, which match its fingerprint
