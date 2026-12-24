@@ -169,8 +169,10 @@ class KcefWebViewProvider(
         const val QUERY_FN = "__\$_suwayomiQuery"
         const val QUERY_CANCEL_FN = "__\$_suwayomiQueryCancel"
 
-        // A desktop window on a 1920x1080 screen: a viewport larger than the screen it reports is a bot tell
-        private val WIDTH = 1920
+        // A narrow desktop window on a 1920x1080 screen: a viewport larger than the screen it reports is a bot tell.
+        // Sources are written for a phone's WebView and read the layout sites serve to phones, which they switch to
+        // below a width like this one: at full width they find none of the controls they look for.
+        private val WIDTH = 500
         private val HEIGHT = 945
         private const val SCREEN_WIDTH = 1920
         private const val SCREEN_HEIGHT = 1080
