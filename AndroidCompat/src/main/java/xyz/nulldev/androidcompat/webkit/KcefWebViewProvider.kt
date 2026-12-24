@@ -236,7 +236,11 @@ class KcefWebViewProvider(
                     title: document.title, ready: document.readyState, visibility: document.visibilityState,
                     viewport: innerWidth + 'x' + innerHeight, main: !!main, serieLinks: links.length, withCover: withCover,
                     images: document.images.length, anyserie: document.querySelectorAll('a[href*="/serie/"]').length,
-                    body: (document.body ? document.body.innerText.length : -1)
+                    links: Array.prototype.slice.call(document.querySelectorAll('main a[href]'), 0, 8).map(function(a) { return a.getAttribute('href'); }),
+                    calls: performance.getEntriesByType('resource')
+                        .filter(function(e) { return e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest'; })
+                        .slice(-8).map(function(e) { return e.name.slice(0, 120) + ' ' + e.responseStatus; }),
+                    text: (main ? main.innerText : document.body.innerText).replace(/\s+/g, ' ').slice(0, 400)
                 });
             })()
         """
@@ -528,11 +532,12 @@ class KcefWebViewProvider(
         // Diagnostic: what a source's page really renders, to compare with what its reader expects
         private fun probePage(url: String) {
             backgroundScope.launch(Dispatchers.IO) {
-                for (wait in listOf(2000L, 5000L, 10000L)) {
-                    delay(wait)
+                for (second in 1..15) {
+                    delay(1000)
                     val snapshot =
                         runCatching { evaluateJsAsync(PROBE_JS) }.getOrElse { "probe failed: ${it.message}" }
-                    Log.i(TAG, "Page probe +${wait}ms $url -> $snapshot")
+                    if (snapshot == "null") break
+                    Log.i(TAG, "Page probe +${second}s $url -> $snapshot")
                 }
             }
         }
@@ -890,6 +895,9 @@ class KcefWebViewProvider(
                 urlHttpMapping[request.url.trimEnd('/')]?.let {
                     return HtmlResponseResourceHandler(it)
                 }
+            }
+            if (response != null && response.statusCode >= 400) {
+                Log.i(TAG, "Source answered ${request.method} ${request.url.take(200)} with ${response.statusCode} (${request.resourceType})")
             }
             return response?.let { WebResponseResourceHandler(it, settings.getIncludeCookiesOnIntercept()) }
         }
