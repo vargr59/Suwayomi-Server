@@ -199,7 +199,10 @@ class KcefWebViewProvider(
                 var t = document.title.toLowerCase();
                 if (t.indexOf('just a moment') !== -1 || t.indexOf('un instant') !== -1 ||
                     t.indexOf('attention required') !== -1 || t.indexOf('checking your browser') !== -1) return 'true';
-                return window._cf_chl_opt ? 'true' : 'false';
+                // The page's own globals aren't visible from our world: its inline setup script is
+                var scripts = document.scripts;
+                for (var i = 0; i < scripts.length; i++) if (scripts[i].textContent.indexOf('_cf_chl_opt') !== -1) return 'true';
+                return 'false';
             })()
         """
 
@@ -536,7 +539,7 @@ class KcefWebViewProvider(
             // even while the bypass loop has not noticed yet
             backgroundScope.launch(Dispatchers.IO) {
                 val onChallenge =
-                    runCatching { kotlinx.coroutines.withTimeoutOrNull(5000) { evaluateJsAsync(CF_PAGE_JS) } }
+                    runCatching { kotlinx.coroutines.withTimeoutOrNull(5000) { evaluateIsolatedAsync(CF_PAGE_JS) } }
                         .getOrNull()
                         ?.let { it == "true" }
                         ?: isCloudflareChallengePage()
@@ -575,7 +578,7 @@ class KcefWebViewProvider(
                 for (second in 1..15) {
                     delay(1000)
                     val snapshot =
-                        runCatching { evaluateJsAsync(PROBE_JS) }.getOrElse { "probe failed: ${it.message}" }
+                        runCatching { evaluateIsolatedAsync(PROBE_JS) }.getOrElse { "probe failed: ${it.message}" }
                     if (snapshot == "null") break
                     Log.i(TAG, "Page probe +${second}s $url -> $snapshot")
                 }
@@ -1971,6 +1974,40 @@ class KcefWebViewProvider(
             tl.contains("attention required") || tl.contains("checking your browser")
     }
 
+    // Runs in a world of its own, like a WebView's content scripts: the challenge's scripts can't see or hook our reads
+    private suspend fun evaluateIsolatedAsync(script: String): String {
+        val devTools = browser?.devToolsClient ?: return "null"
+        val frameId = runCatching { getFrameId() }.getOrNull() ?: return "null"
+        val worldArgs =
+            buildJsonObject {
+                put("frameId", frameId)
+                put("worldName", "")
+            }
+        val world = devTools.executeDevToolsMethod("Page.createIsolatedWorld", worldArgs.toString()).await()
+        val contextId =
+            Json
+                .parseToJsonElement(world)
+                .jsonObject["executionContextId"]
+                ?.jsonPrimitive
+                ?.int ?: return "null"
+        val evalArgs =
+            buildJsonObject {
+                put("expression", script)
+                put("contextId", contextId)
+                put("returnByValue", true)
+            }
+        val res = devTools.executeDevToolsMethod("Runtime.evaluate", evalArgs.toString()).await()
+        val value =
+            Json
+                .parseToJsonElement(res)
+                .jsonObject["result"]
+                ?.jsonObject
+                ?.get("value")
+                ?.jsonPrimitive ?: return "null"
+        return value.content
+    }
+
+    @Suppress("unused")
     private suspend fun evaluateJsAsync(script: String): String {
         val b = browser ?: return "null"
         val future = CompletableFuture<String>()
@@ -1997,7 +2034,7 @@ class KcefWebViewProvider(
         while (System.currentTimeMillis() - startTime < CF_BYPASS_TIMEOUT_MS && cloudflareActive) {
             val isCF =
                 try {
-                    evaluateJsAsync(CF_DETECT_JS).trim('"') == "true"
+                    evaluateIsolatedAsync(CF_DETECT_JS).trim('"') == "true"
                 } catch (e: Exception) {
                     Log.w(TAG, "CF detection check failed", e)
                     true
@@ -2011,7 +2048,7 @@ class KcefWebViewProvider(
             if (clickAttempts < CF_MAX_CLICK_ATTEMPTS) {
                 val coordsJson =
                     try {
-                        evaluateJsAsync(FIND_TURNSTILE_JS).trim('"')
+                        evaluateIsolatedAsync(FIND_TURNSTILE_JS).trim('"')
                     } catch (e: Exception) {
                         Log.w(TAG, "Turnstile search failed", e)
                         "null"
@@ -2027,7 +2064,8 @@ class KcefWebViewProvider(
                     } catch (e: Exception) {
                         Log.w(TAG, "Failed to parse Turnstile coordinates", e)
                     }
-                    delay(3000 + (Math.random() * 2000).toLong())
+                    // Turnstile verifies for several seconds after a click: a second click then restarts it
+                    delay(8000 + (Math.random() * 3000).toLong())
                 } else {
                     delay(1000)
                 }
