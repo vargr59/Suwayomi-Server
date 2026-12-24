@@ -58,8 +58,19 @@ object CefHelper {
                     JCefAppConfig
                         .getInstance(cefDir.toString(), false)
                         .apply {
-                            // Without a GPU, WebGL reports SwiftShader, which bot checks flag; Docker has none anyway
-                            if (!DesktopIdentity.isWindows) appArgsAsList.add("--disable-gpu")
+                            if (!DesktopIdentity.useGpu) {
+                                appArgsAsList.add("--disable-gpu")
+                            } else if (DesktopIdentity.isLinux) {
+                                // Xvfb has no hardware GL, so render through Vulkan on the render node instead
+                                appArgsAsList.addAll(
+                                    listOf(
+                                        "--use-angle=vulkan",
+                                        "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan",
+                                        "--ignore-gpu-blocklist",
+                                        "--enable-gpu-rasterization",
+                                    ),
+                                )
+                            }
                             appArgsAsList.addAll(
                                 arrayOf(
                                     "--mute-audio",
@@ -79,6 +90,7 @@ object CefHelper {
                                 log_severity = logSeverity
                             }
                         }.apply(configBlock)
+                logger.info { "CEF GPU acceleration: ${if (DesktopIdentity.useGpu) "on" else "off"}" }
                 logger.debug {
                     "Attempting to initialize CEF: exe=${config.getServerExe()}, settings={${
                         config.cefSettings.getDescription()

@@ -230,9 +230,16 @@ class KcefWebViewProvider(
             (function() {
                 var main = document.querySelector('main');
                 var links = main ? main.querySelectorAll('a[href^="/serie/"]') : [];
+                var gpu = 'none';
+                try {
+                    var gl = document.createElement('canvas').getContext('webgl');
+                    var ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+                    gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : (gl ? 'webgl, no renderer info' : 'no webgl');
+                } catch (e) { gpu = 'error ' + e; }
                 var withCover = 0;
                 for (var i = 0; i < links.length; i++) if (links[i].querySelector('img, video[poster]')) withCover++;
                 return JSON.stringify({
+                    gpu: gpu, webgpu: !!navigator.gpu,
                     title: document.title, ready: document.readyState, visibility: document.visibilityState,
                     viewport: innerWidth + 'x' + innerHeight, main: !!main, serieLinks: links.length, withCover: withCover,
                     images: document.images.length, anyserie: document.querySelectorAll('a[href*="/serie/"]').length,
