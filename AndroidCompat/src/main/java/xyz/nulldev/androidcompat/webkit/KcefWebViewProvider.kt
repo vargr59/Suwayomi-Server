@@ -1661,6 +1661,7 @@ class KcefWebViewProvider(
             val pointers = if (type == CefTouchEvent.EventType.MOVED) 0 until ev.pointerCount else ev.actionIndex..ev.actionIndex
             // the view gets physical pixels, the browser expects them in its own (css) pixels
             val density = view.resources.displayMetrics.density
+            if (type == CefTouchEvent.EventType.PRESSED) Log.i(TAG, "Source touch at (${ev.x / density}, ${ev.y / density})")
             for (i in pointers) {
                 browser.sendTouchEvent(
                     CefTouchEvent(

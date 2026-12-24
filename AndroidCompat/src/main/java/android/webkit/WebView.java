@@ -223,8 +223,10 @@ public class WebView extends AbsoluteLayout
         DisplayMetrics metrics = new DisplayMetrics();
         metrics.widthPixels = mProvider.getContentWidth();
         metrics.heightPixels = mProvider.getContentHeight();
-        metrics.density = 0.6f;
-        metrics.densityDpi = 96;
+        // The browser renders at a device scale factor of 1: one CSS pixel per pixel, as on a mdpi screen.
+        // Sources turn page coordinates into touch positions with this density, so it must match the page's.
+        metrics.density = 1.0f;
+        metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
         return new Resources(null, metrics, Resources.getSystem().getConfiguration());
     }
 
