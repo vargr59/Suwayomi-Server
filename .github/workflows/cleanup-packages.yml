@@ -18,13 +18,24 @@ jobs:
         with:
           package-name: suwayomi-server
           package-type: container
-          min-versions-to-keep: 3
+          min-versions-to-keep: 5
           delete-only-untagged-versions: false
 
   cleanup-artifacts:
     runs-on: ubuntu-latest
     steps:
-      - name: Delete old workflow artifacts
-        uses: c-hive/gha-remove-artifacts@v1
-        with:
-          age: '7 days'
+      - name: Keep the 5 newest artifacts of each kind
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: 5
+        run: |
+          set -euo pipefail
+          # Build records have a random name each time, so they count as one kind
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | [.created_at, .id, .name] | @tsv' |
+            sort -r |
+            awk -F'\t' -v keep="$KEEP" '{ kind = $3; if (kind ~ /\.dockerbuild$/) kind = "dockerbuild"; if (++seen[kind] > keep) print $2 }' > old.txt
+          echo "Deleting $(wc -l < old.txt) artifacts"
+          while read -r id; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done < old.txt
