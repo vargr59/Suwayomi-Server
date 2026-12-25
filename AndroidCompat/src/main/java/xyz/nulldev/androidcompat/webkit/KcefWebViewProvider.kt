@@ -2053,7 +2053,12 @@ class KcefWebViewProvider(
                     var r = b.getBoundingClientRect(); var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
                     return describe(b.previousElementSibling) + '|' + describe(b) + ' @' + Math.round(cx) + ',' + Math.round(cy) + ' hit=' + describe(document.elementFromPoint(cx, cy));
                 }) : [];
+                var tabButton = main ? Array.prototype.slice.call(main.querySelectorAll('div > button:first-child + button:last-child')).find(function(b) {
+                    var n = b.parentElement.nextElementSibling; return n && n.matches('p, div');
+                }) : null;
+                var panel = tabButton ? tabButton.parentElement.nextElementSibling : null;
                 return JSON.stringify({
+                    panel: panel ? panel.outerHTML.replace(/\s+class="[^"]*"/g, '').replace(/<svg[\s\S]*?<\/svg>/g, '<svg/>').slice(0, 6000) : null,
                     tabs: tabs,
                     hit: chain,
                     scrollY: Math.round(scrollY),
