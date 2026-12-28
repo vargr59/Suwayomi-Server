@@ -9,8 +9,18 @@ object DesktopIdentity {
     @Volatile
     var chromeMajorVersion: String = "144"
 
-    val isWindows: Boolean = System.getProperty("os.name").orEmpty().lowercase().contains("win")
-    private val isMac: Boolean = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+    val isWindows: Boolean =
+        System
+            .getProperty("os.name")
+            .orEmpty()
+            .lowercase()
+            .contains("win")
+    private val isMac: Boolean =
+        System
+            .getProperty("os.name")
+            .orEmpty()
+            .lowercase()
+            .contains("mac")
 
     /**
      * Whether Chromium may use a GPU. Without one, WebGL renders with SwiftShader, which sites' bot checks flag.
@@ -28,7 +38,11 @@ object DesktopIdentity {
 
     /** Accepts a JCEF version such as `144.0.15-g72717cf-chromium-144.0.7559.172-api-1.21-262-b37`. */
     fun setFromJcefVersion(jcefVersion: String) {
-        Regex("chromium-(\\d+)\\.").find(jcefVersion)?.groupValues?.get(1)?.let { chromeMajorVersion = it }
+        Regex("chromium-(\\d+)\\.")
+            .find(jcefVersion)
+            ?.groupValues
+            ?.get(1)
+            ?.let { chromeMajorVersion = it }
     }
 
     fun userAgent(): String {

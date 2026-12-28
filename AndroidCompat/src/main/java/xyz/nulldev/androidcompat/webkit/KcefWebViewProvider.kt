@@ -53,7 +53,6 @@ import android.webkit.WebViewProvider.ViewDelegate
 import android.webkit.WebViewRenderProcess
 import android.webkit.WebViewRenderProcessClient
 import com.android.webview.chromium.Profile
-import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -89,13 +88,13 @@ import org.cef.handler.CefLoadHandlerAdapter
 import org.cef.handler.CefMessageRouterHandlerAdapter
 import org.cef.handler.CefPermissionHandler
 import org.cef.handler.CefRenderHandlerAdapter
-import org.cef.handler.CefScreenInfo
 import org.cef.handler.CefRequestHandler
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.handler.CefResourceHandler
 import org.cef.handler.CefResourceHandlerAdapter
 import org.cef.handler.CefResourceRequestHandler
 import org.cef.handler.CefResourceRequestHandlerAdapter
+import org.cef.handler.CefScreenInfo
 import org.cef.misc.BoolRef
 import org.cef.misc.IntRef
 import org.cef.misc.StringRef
@@ -113,7 +112,6 @@ import org.koin.mp.KoinPlatformTools
 import java.awt.Point
 import java.awt.Rectangle
 import java.awt.event.InputEvent
-import java.awt.event.MouseEvent as AwtMouseEvent
 import java.io.BufferedWriter
 import java.io.File
 import java.io.IOException
@@ -125,11 +123,13 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import javax.swing.JPanel
 import kotlin.io.encoding.Base64
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.reflect.KFunction
 import kotlin.reflect.full.declaredMemberFunctions
 import kotlin.reflect.jvm.javaMethod
 import kotlin.runCatching
+import java.awt.event.MouseEvent as AwtMouseEvent
 
 class KcefWebViewProvider(
     private val view: WebView,
@@ -157,7 +157,9 @@ class KcefWebViewProvider(
 
     @Volatile
     private var cfBypassJob: kotlinx.coroutines.Job? = null
-    private val mainLoadCounter = java.util.concurrent.atomic.AtomicInteger()
+    private val mainLoadCounter =
+        java.util.concurrent.atomic
+            .AtomicInteger()
 
     private var kcefClient: CefClient? = null
     private var browser: CefBrowser? = null
@@ -371,10 +373,11 @@ class KcefWebViewProvider(
                     }
                     runCatching {
                         val stealthArgs = buildJsonObject { put("source", STEALTH_JS) }
-                        browser.devToolsClient.executeDevToolsMethod(
-                            "Page.addScriptToEvaluateOnNewDocument",
-                            stealthArgs.toString(),
-                        ).await()
+                        browser.devToolsClient
+                            .executeDevToolsMethod(
+                                "Page.addScriptToEvaluateOnNewDocument",
+                                stealthArgs.toString(),
+                            ).await()
                         Log.v(TAG, "Stealth script injected")
                     }.exceptionOrNull()?.let {
                         Log.e(TAG, "Failed to inject stealth script", it)
@@ -955,7 +958,10 @@ class KcefWebViewProvider(
                 }
             }
             if (response != null && response.statusCode >= 400) {
-                Log.i(TAG, "Source answered ${request.method} ${request.url.take(200)} with ${response.statusCode} (${request.resourceType})")
+                Log.i(
+                    TAG,
+                    "Source answered ${request.method} ${request.url.take(200)} with ${response.statusCode} (${request.resourceType})",
+                )
             }
             return response?.let { WebResponseResourceHandler(it, settings.getIncludeCookiesOnIntercept()) }
         }
@@ -1681,6 +1687,7 @@ class KcefWebViewProvider(
             val x = ev.x / density
             val y = ev.y / density
             val component = browser.uiComponent ?: JPanel()
+
             fun mouse(
                 id: Int,
                 modifiers: Int = 0,
@@ -1695,11 +1702,13 @@ class KcefWebViewProvider(
                     touchScrolling = false
                     mouse(AwtMouseEvent.MOUSE_MOVED)
                 }
+
                 MotionEvent.ACTION_MOVE -> {
                     val start = touchStart ?: return true
                     if (!touchScrolling && hypot(x - start.first, y - start.second) > TOUCH_SLOP) touchScrolling = true
                     touchLast = x to y
                 }
+
                 MotionEvent.ACTION_UP -> {
                     if (touchStart != null && !touchScrolling) {
                         Log.i(TAG, "Source tap at ($x, $y)")
@@ -1730,6 +1739,7 @@ class KcefWebViewProvider(
                     touchLast = null
                     touchScrolling = false
                 }
+
                 MotionEvent.ACTION_CANCEL -> {
                     touchStart = null
                     touchLast = null

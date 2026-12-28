@@ -50,7 +50,10 @@ class NetworkHelper(
 
     private val userAgent =
         // Must match the embedded Chromium, or Cloudflare rejects the WebView and its cf_clearance cookies
-        MutableStateFlow(xyz.nulldev.androidcompat.webkit.DesktopIdentity.userAgent())
+        MutableStateFlow(
+            xyz.nulldev.androidcompat.webkit.DesktopIdentity
+                .userAgent(),
+        )
     val userAgentFlow = userAgent.asStateFlow()
 
     fun defaultUserAgentProvider(): String = userAgent.value

@@ -12,7 +12,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: ${{ github.workflow }}
+  # a run that gets skipped (see the condition of the build job) must not cancel a waiting build
+  group: ${{ github.workflow }}${{ github.event_name == 'workflow_run' && github.event.workflow_run.event != 'schedule' && format('-skipped-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -111,6 +112,8 @@ jobs:
           name: scripts
 
       - name: Make windows-x64 release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir upload
           tar -xvpf scripts.tar.gz

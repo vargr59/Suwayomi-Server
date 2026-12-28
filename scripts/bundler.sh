@@ -144,7 +144,8 @@ move_release_to_output_dir() {
 }
 
 download_launcher() {
-  LAUNCHER_URL=$(curl -sf "https://api.github.com/repos/Suwayomi/Suwayomi-Launcher/releases/latest" | grep "browser_download_url" | grep ".jar" | head -n 1 | cut -d '"' -f 4)
+  # anonymous requests share a low rate limit with everything else behind the same IP
+  LAUNCHER_URL=$(curl -sf --retry 5 --retry-all-errors ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} "https://api.github.com/repos/Suwayomi/Suwayomi-Launcher/releases/latest" | grep "browser_download_url" | grep ".jar" | head -n 1 | cut -d '"' -f 4)
   if [ -z "$LAUNCHER_URL" ]; then
     error $LINENO "Failed to determine launcher URL from GitHub API" 1
   fi

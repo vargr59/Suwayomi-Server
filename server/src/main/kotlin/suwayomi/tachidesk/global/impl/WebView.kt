@@ -223,12 +223,16 @@ object WebView : Websocket<String>() {
         private val session: Session,
     ) : CefLifeSpanHandlerAdapter() {
         override fun onAfterCreated(browser: CefBrowser) {
-            val stealthJs = WebView::class.java.getResource("/stealth.js")?.readText()
-                ?: "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+            val stealthJs =
+                WebView::class.java.getResource("/stealth.js")?.readText()
+                    ?: "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
             val stealthArgs = buildJsonObject { put("source", stealthJs) }.toString()
             browser.devToolsClient.executeDevToolsMethod("Page.addScriptToEvaluateOnNewDocument", stealthArgs).whenComplete { _, ex ->
-                if (ex != null) logger.warn(ex) { "Failed to inject stealth script" }
-                else logger.debug { "Stealth script injected" }
+                if (ex != null) {
+                    logger.warn(ex) { "Failed to inject stealth script" }
+                } else {
+                    logger.debug { "Stealth script injected" }
+                }
             }
             // Empty override = Chromium's own UA and client hints, consistent with its fingerprint
             val args = buildJsonObject { put("userAgent", "") }.toString()

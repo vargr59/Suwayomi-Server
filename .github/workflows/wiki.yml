@@ -17,6 +17,7 @@ permissions:
 jobs:
   wiki:
     name: Publish to GitHub Wiki
+    if: github.repository == 'Suwayomi/Suwayomi-Server' # forks have no wiki
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
