@@ -81,6 +81,7 @@ object ChapterPdfExporter {
     ) {
         if (pages.isEmpty()) throw IOException("No pages to save as PDF")
 
+        pdfFile.parentFile.mkdirs()
         val tempFile = File(pdfFile.path + ".tmp")
         try {
             PDDocument(IOUtils.createTempFileOnlyStreamCache()).use { document ->

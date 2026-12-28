@@ -18,6 +18,7 @@ import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
 import suwayomi.tachidesk.manga.impl.util.lang.EMPTY
+import suwayomi.tachidesk.manga.impl.util.updateMangaDownloadDir
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.server.serverConfig
 import suwayomi.tachidesk.test.ApplicationTest
@@ -88,7 +89,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
         }
 
     @Test
-    fun savesThePdfNextToTheDownloadedChapter() =
+    fun savesThePdfInThePdfFolderAndKeepsItOnRename() =
         runTest {
             val mangaId = createLibraryManga("PDF_EXPORT_TEST")
             val chapterId =
@@ -103,6 +104,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
                         }.value
                 }
             val chapterFolder = File(getChapterDownloadPath(mangaId, chapterId))
+            val pdfFolder = chapterFolder.parentFile.run { File(parentFile.parentFile.parentFile, "mangas-pdf/${parentFile.name}/$name") }
             chapterFolder.mkdirs()
             File(chapterFolder, "001.jpg").writeBytes(image(Color.RED, 100, 200, "jpg"))
             File(chapterFolder, "ComicInfo.xml").writeText("<ComicInfo/>")
@@ -111,8 +113,14 @@ class ChapterPdfExporterTest : ApplicationTest() {
             try {
                 ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
 
-                val pdf = File(chapterFolder.parentFile, "Chapter 1.pdf")
+                val pdf = File(pdfFolder, "Chapter 1.pdf")
                 Loader.loadPDF(pdf).use { assertEquals(595f * 2, it.getPage(0).mediaBox.height) }
+                assertFalse(File(chapterFolder.parentFile, "Chapter 1.pdf").exists())
+
+                val sourceName = pdfFolder.parentFile.name
+                assertTrue(updateMangaDownloadDir(mangaId, "PDF_EXPORT_TEST", sourceName, "PDF_RENAMED_TEST"))
+                assertTrue(File(pdfFolder.parentFile, "PDF_RENAMED_TEST/Chapter 1.pdf").exists())
+                assertTrue(updateMangaDownloadDir(mangaId, "PDF_RENAMED_TEST", sourceName, "PDF_EXPORT_TEST"))
 
                 pdf.delete()
                 serverConfig.downloadAsPdf.value = false
@@ -121,6 +129,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
             } finally {
                 serverConfig.downloadAsPdf.value = true
                 chapterFolder.parentFile.deleteRecursively()
+                pdfFolder.deleteRecursively()
             }
         }
 

@@ -231,7 +231,7 @@ class ServerConfig(
         group = SettingGroup.DOWNLOADER,
         privacySafe = true,
         defaultValue = true,
-        description = "Also save every downloaded chapter as a PDF, next to the chapter",
+        description = "Also save every downloaded chapter as a PDF, in the folder mangas-pdf of the downloads folder",
     )
 
     val downloadsPath: MutableStateFlow<String> by PathSetting(

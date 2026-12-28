@@ -85,6 +85,11 @@ fun getMangaDownloadDir(
 
 suspend fun getMangaDownloadDir(mangaId: Int): String = applicationDirs.mangaDownloadsRoot + "/" + getMangaDir(mangaId)
 
+private fun getMangaPdfDir(
+    title: String,
+    sourceName: String,
+): String = applicationDirs.mangaPdfRoot + "/" + getMangaDir(title, sourceName)
+
 fun getMangaCacheDir(
     title: String,
     sourceName: String,
@@ -116,12 +121,12 @@ suspend fun getChapterPdfPath(
     mangaId: Int,
     title: String,
     scanlator: String?,
-): String = getChapterDownloadPath(mangaId, title, scanlator) + ".pdf"
+): String = applicationDirs.mangaPdfRoot + "/" + getChapterDir(mangaId, title, scanlator) + ".pdf"
 
 suspend fun getChapterPdfPath(
     mangaId: Int,
     chapterId: Int,
-): String = getChapterDownloadPath(mangaId, chapterId) + ".pdf"
+): String = applicationDirs.mangaPdfRoot + "/" + getChapterDir(mangaId, chapterId) + ".pdf"
 
 suspend fun getChapterCachePath(
     mangaId: Int,
@@ -223,6 +228,8 @@ suspend fun updateMangaDownloadDir(
         val newCacheDir = getMangaCacheDir(newTitle, sourceName)
 
         withIOContext {
+            updateDir(getMangaPdfDir(title, sourceName), getMangaPdfDir(newTitle, sourceName))
+
             updateDownloadDir(currentDownloadDir, newDownloadDir, currentCacheDir, newCacheDir)
         }
     }

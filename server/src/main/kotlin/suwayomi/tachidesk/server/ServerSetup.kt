@@ -106,6 +106,8 @@ class ApplicationDirs(
         get() = "$downloadsRoot/thumbnails"
     val mangaDownloadsRoot
         get() = "$downloadsRoot/mangas"
+    val mangaPdfRoot
+        get() = "$downloadsRoot/mangas-pdf"
 
     val cacheDir = "$dataRoot/cache"
 }
