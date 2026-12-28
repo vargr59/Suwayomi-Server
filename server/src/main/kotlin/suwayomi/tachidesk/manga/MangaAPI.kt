@@ -24,6 +24,7 @@ object MangaAPI {
             get("{mangaId}/thumbnail", MangaController.thumbnail)
 
             get("{mangaId}/chapter/{chapterIndex}/page/{index}", MangaController.pageRetrieve)
+            get("{mangaId}/chapter/{chapterIndex}/pdf", MangaController.downloadChapterPdf)
         }
 
         path("chapter") {

@@ -27,6 +27,7 @@ import suwayomi.tachidesk.server.util.pathParam
 import suwayomi.tachidesk.server.util.queryParam
 import suwayomi.tachidesk.server.util.withOperation
 import uy.kohesive.injekt.injectLazy
+import java.net.URLEncoder
 import kotlin.time.Duration.Companion.days
 
 object MangaController {
@@ -161,6 +162,36 @@ object MangaController {
                                 ctx.result(inputStream)
                             }
                     }
+                }
+            },
+            withResults = {
+                httpCode(HttpStatus.OK)
+                httpCode(HttpStatus.NOT_FOUND)
+            },
+        )
+
+    val downloadChapterPdf =
+        handler(
+            pathParam<Int>("mangaId"),
+            pathParam<Int>("chapterIndex"),
+            documentWith = {
+                withOperation {
+                    summary("Download chapter as PDF")
+                    description("Get the specified chapter as a PDF with one continuous page.")
+                }
+            },
+            behaviorOf = { ctx, mangaId, chapterIndex ->
+                val userId = ctx.getAttribute(Attribute.TachideskUser).requireUser()
+                ctx.disableCompression()
+                ctx.future {
+                    future { ChapterDownloadHelper.getPdfForDownload(userId, mangaId, chapterIndex) }
+                        .thenApply { (inputStream, fileName, fileSize) ->
+                            val encodedFileName = URLEncoder.encode(fileName, Charsets.UTF_8).replace("+", "%20")
+                            ctx.header("Content-Type", "application/pdf")
+                            ctx.header("Content-Disposition", "attachment; filename*=UTF-8''$encodedFileName")
+                            ctx.header("Content-Length", fileSize.toString())
+                            ctx.result(inputStream)
+                        }
                 }
             },
             withResults = {

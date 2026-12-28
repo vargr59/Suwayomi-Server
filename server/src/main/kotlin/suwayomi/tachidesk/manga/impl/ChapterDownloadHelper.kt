@@ -1,5 +1,6 @@
 package suwayomi.tachidesk.manga.impl
 
+import eu.kanade.tachiyomi.util.lang.withIOContext
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -7,6 +8,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.manga.impl.chapter.getChapterDownloadReady
+import suwayomi.tachidesk.manga.impl.chapter.getChapterDownloadReadyByIndex
 import suwayomi.tachidesk.manga.impl.download.ChapterPdfExporter
 import suwayomi.tachidesk.manga.impl.download.fileProvider.ChaptersFilesProvider
 import suwayomi.tachidesk.manga.impl.download.fileProvider.impl.ArchiveProvider
@@ -14,6 +16,7 @@ import suwayomi.tachidesk.manga.impl.download.fileProvider.impl.FolderProvider
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
 import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
+import suwayomi.tachidesk.manga.impl.util.getChapterPdfPath
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
@@ -22,6 +25,8 @@ import suwayomi.tachidesk.server.serverConfig
 import xyz.nulldev.androidcompat.util.SafePath
 import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 
 object ChapterDownloadHelper {
     private val logger = KotlinLogging.logger {}
@@ -174,6 +179,40 @@ object ChapterDownloadHelper {
         }
 
         return Triple(cbzFile.first, fileName, cbzFile.second)
+    }
+
+    /**
+     * Uses the PDF of a downloaded chapter, which is created if it is missing. Chapters that are not downloaded are not
+     * saved on the server.
+     */
+    suspend fun getPdfForDownload(
+        userId: Int,
+        mangaId: Int,
+        chapterIndex: Int,
+    ): Triple<InputStream, String, Long> {
+        val chapter = getChapterDownloadReadyByIndex(userId, chapterIndex, mangaId)
+        val fileName = getChapterWithCbzFileName(chapter.id).second.removeSuffix(".cbz") + ".pdf"
+
+        if (chapter.downloaded) {
+            val pdfFile =
+                File(getChapterPdfPath(mangaId, chapter.id)).takeIf { it.exists() }
+                    ?: ChapterPdfExporter.export(mangaId, chapter.id)
+            return Triple(pdfFile.inputStream(), fileName, pdfFile.length())
+        }
+
+        val tempFile = withIOContext { File.createTempFile("chapter", ".pdf") }
+        try {
+            val pages =
+                List(chapter.pageCount) { index ->
+                    suspend { Page.getPageImage(mangaId, chapter.id, index = index).first.use { it.readBytes() } }
+                }
+            withIOContext { ChapterPdfExporter.write(pages, tempFile) }
+            val size = tempFile.length()
+            return Triple(Files.newInputStream(tempFile.toPath(), StandardOpenOption.DELETE_ON_CLOSE), fileName, size)
+        } catch (e: Throwable) {
+            tempFile.delete()
+            throw e
+        }
     }
 
     suspend fun getCbzMetadataForDownload(chapterId: Int): Pair<String, Long> { // fileName, fileSize

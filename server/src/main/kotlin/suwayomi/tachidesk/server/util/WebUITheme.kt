@@ -17,7 +17,8 @@ import suwayomi.tachidesk.global.impl.GlobalMeta
 
 /**
  * Restyles the official WebUI without changing it: adds a theme to the custom themes of the WebUI, as if it had been
- * created in its appearance settings, and selects it once. Everything stays changeable in the WebUI.
+ * created in its appearance settings, and selects it once, together with the dark mode and continuous vertical reading.
+ * Everything stays changeable in the WebUI.
  */
 object WebUITheme {
     private val logger = KotlinLogging.logger {}
@@ -26,12 +27,13 @@ object WebUITheme {
     const val CUSTOM_THEMES_KEY = "webUI_customThemes"
     const val APP_THEME_KEY = "webUI_appTheme"
     const val READING_MODE_KEY = "webUI_readingMode"
+    const val THEME_MODE_KEY = "webUI_themeMode"
 
     /** Version of the theme that was installed last */
     const val INSTALLED_VERSION_KEY = "modernTheme_version"
 
-    /** Increase to replace the theme of existing installations */
-    private const val VERSION = "1"
+    /** Increase to install and select the theme again on existing installations */
+    private const val VERSION = "2"
 
     /** "ReadingMode.WEBTOON" of the WebUI: continuous vertical scrolling without gaps */
     private const val CONTINUOUS_READING_MODE = "4"
@@ -49,16 +51,14 @@ object WebUITheme {
             }
 
             val newMeta = customThemesMeta(meta) + (INSTALLED_VERSION_KEY to VERSION)
-            val isFirstInstall = INSTALLED_VERSION_KEY !in meta
-            val defaults =
-                if (isFirstInstall) {
-                    mapOf(READING_MODE_KEY to CONTINUOUS_READING_MODE) + meta.filterKeys { it == READING_MODE_KEY } +
-                        (APP_THEME_KEY to THEME_ID)
-                } else {
-                    emptyMap()
-                }
+            val selection =
+                mapOf(
+                    APP_THEME_KEY to THEME_ID,
+                    THEME_MODE_KEY to "dark",
+                    READING_MODE_KEY to CONTINUOUS_READING_MODE,
+                )
 
-            GlobalMeta.modifyMetas(userId, newMeta + defaults)
+            GlobalMeta.modifyMetas(userId, newMeta + selection)
         } catch (e: Exception) {
             logger.error(e) { "Failed to install the WebUI theme" }
         }

@@ -11,8 +11,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.rendering.PDFRenderer
+import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.insertAndGetId
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.jetbrains.exposed.v1.jdbc.update
 import org.junit.jupiter.api.io.TempDir
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
@@ -121,6 +123,18 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertTrue(updateMangaDownloadDir(mangaId, "PDF_EXPORT_TEST", sourceName, "PDF_RENAMED_TEST"))
                 assertTrue(File(pdfFolder.parentFile, "PDF_RENAMED_TEST/Chapter 1.pdf").exists())
                 assertTrue(updateMangaDownloadDir(mangaId, "PDF_RENAMED_TEST", sourceName, "PDF_EXPORT_TEST"))
+
+                pdf.delete()
+                transaction {
+                    ChapterTable.update({ ChapterTable.id eq chapterId }) {
+                        it[isDownloaded] = true
+                        it[pageCount] = 1
+                    }
+                }
+                val (stream, fileName, size) = ChapterDownloadHelper.getPdfForDownload(1, mangaId, 1)
+                stream.use { assertEquals(size, it.readBytes().size.toLong()) }
+                assertEquals("PDF_EXPORT_TEST - Chapter 1.pdf", fileName)
+                assertTrue(pdf.exists())
 
                 pdf.delete()
                 serverConfig.downloadAsPdf.value = false

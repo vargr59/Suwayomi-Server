@@ -2,50 +2,82 @@
   "colorSchemes": {
     "light": {
       "palette": {
-        "primary": { "main": "#7c3aed" },
-        "secondary": { "main": "#db2777" },
-        "background": { "default": "#f6f5fb", "paper": "#ffffff" }
+        "primary": {
+          "main": "#7c3aed"
+        },
+        "secondary": {
+          "main": "#db2777"
+        },
+        "background": {
+          "default": "#f6f5fb",
+          "paper": "#ffffff"
+        }
       }
     },
     "dark": {
       "palette": {
-        "primary": { "main": "#8b5cf6", "light": "#b79bff" },
-        "secondary": { "main": "#f472b6" },
-        "background": { "default": "#0b0b12", "paper": "#13131e" }
+        "primary": {
+          "main": "#8b5cf6",
+          "light": "#b79bff"
+        },
+        "secondary": {
+          "main": "#f472b6"
+        },
+        "background": {
+          "default": "#050508",
+          "paper": "#0c0c13"
+        },
+        "divider": "rgba(255, 255, 255, 0.07)"
       }
     }
   },
-  "shape": { "borderRadius": 12 },
+  "shape": {
+    "borderRadius": 12
+  },
   "typography": {
     "fontFamily": "Plus Jakarta Sans, system-ui, sans-serif",
     "fontWeightRegular": 400,
     "fontWeightMedium": 500,
     "fontWeightBold": 700,
-    "h5": { "fontWeight": 700, "letterSpacing": "-0.02em" },
-    "h6": { "fontWeight": 700, "letterSpacing": "-0.01em" },
-    "button": { "fontWeight": 700, "textTransform": "none", "letterSpacing": 0 }
+    "h5": {
+      "fontWeight": 700,
+      "letterSpacing": "-0.02em"
+    },
+    "h6": {
+      "fontWeight": 700,
+      "letterSpacing": "-0.01em"
+    },
+    "button": {
+      "fontWeight": 700,
+      "textTransform": "none",
+      "letterSpacing": 0
+    }
   },
   "components": {
     "MuiCssBaseline": {
       "styleOverrides": {
         "body": {
           "wordSpacing": "0.08em",
-          "backgroundImage": "radial-gradient(60rem 36rem at 100% -10%, rgba(139, 92, 246, 0.14), transparent 70%), radial-gradient(48rem 32rem at 0% 110%, rgba(236, 72, 153, 0.08), transparent 70%)",
+          "backgroundImage": "radial-gradient(64rem 30rem at 85% -12rem, rgba(124, 58, 237, 0.16), transparent 70%), radial-gradient(44rem 26rem at 10% 108%, rgba(219, 39, 119, 0.07), transparent 70%)",
           "backgroundAttachment": "fixed"
         },
-        "::selection": { "backgroundColor": "rgba(139, 92, 246, 0.4)" }
+        "::selection": {
+          "backgroundColor": "rgba(139, 92, 246, 0.4)"
+        }
       }
     },
     "MuiAppBar": {
-      "defaultProps": { "elevation": 0 },
+      "defaultProps": {
+        "elevation": 0
+      },
       "styleOverrides": {
         "root": {
-          "backgroundColor": "light-dark(rgba(255, 255, 255, 0.78), rgba(13, 13, 21, 0.78))",
+          "backgroundColor": "light-dark(rgba(255, 255, 255, 0.78), rgba(5, 5, 8, 0.72))",
           "backgroundImage": "none",
           "color": "light-dark(#1b1629, #ffffff)",
           "backdropFilter": "blur(18px) saturate(1.6)",
           "borderRadius": 0,
-          "borderBottom": "1px solid rgba(139, 92, 246, 0.16)",
+          "borderBottom": "1px solid light-dark(rgba(124, 58, 237, 0.14), rgba(255, 255, 255, 0.06))",
           "boxShadow": "none"
         }
       }
@@ -54,22 +86,34 @@
       "styleOverrides": {
         "paper": {
           "borderRadius": 0,
-          "borderColor": "rgba(139, 92, 246, 0.16)",
-          "backgroundImage": "linear-gradient(180deg, rgba(139, 92, 246, 0.1), transparent 45%)"
+          "borderColor": "light-dark(rgba(124, 58, 237, 0.14), rgba(255, 255, 255, 0.06))",
+          "backgroundImage": "linear-gradient(180deg, rgba(124, 58, 237, 0.12), transparent 38%)"
         }
       }
     },
-    "MuiDivider": { "styleOverrides": { "root": { "borderColor": "rgba(139, 92, 246, 0.16)" } } },
+    "MuiDivider": {
+      "styleOverrides": {
+        "root": {
+          "borderColor": "light-dark(rgba(124, 58, 237, 0.14), rgba(255, 255, 255, 0.06))"
+        }
+      }
+    },
     "MuiCard": {
       "styleOverrides": {
         "root": {
           "borderRadius": 16,
-          "boxShadow": "0 0 0 1px rgba(139, 92, 246, 0.12), 0 6px 20px -8px rgba(0, 0, 0, 0.35)",
+          "boxShadow": "0 0 0 1px light-dark(rgba(124, 58, 237, 0.1), rgba(255, 255, 255, 0.055)), 0 8px 24px -12px rgba(0, 0, 0, 0.6)",
           "transition": "box-shadow 0.2s ease",
           "@media (hover: hover)": {
             "&:hover": {
-              "boxShadow": "0 0 0 1px rgba(139, 92, 246, 0.6), 0 12px 30px -10px rgba(139, 92, 246, 0.45)"
+              "boxShadow": "0 0 0 1px rgba(139, 92, 246, 0.65), 0 14px 36px -12px rgba(124, 58, 237, 0.55)"
+            },
+            "&:hover img": {
+              "transform": "scale(1.03)"
             }
+          },
+          "& img": {
+            "transition": "transform 0.35s ease"
           }
         }
       }
@@ -79,15 +123,20 @@
         "root": {
           "borderRadius": 12,
           "&.Mui-selected": {
-            "backgroundImage": "linear-gradient(90deg, rgba(139, 92, 246, 0.24), rgba(236, 72, 153, 0.1))"
+            "backgroundImage": "linear-gradient(90deg, rgba(124, 58, 237, 0.3), rgba(219, 39, 119, 0.08))",
+            "boxShadow": "inset 3px 0 0 #8b5cf6"
           }
         }
       }
     },
     "MuiButton": {
-      "defaultProps": { "disableElevation": true },
+      "defaultProps": {
+        "disableElevation": true
+      },
       "styleOverrides": {
-        "root": { "borderRadius": 12 },
+        "root": {
+          "borderRadius": 12
+        },
         "contained": {
           "&.MuiButton-colorPrimary:not(.Mui-disabled)": {
             "backgroundImage": "linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.12))"
@@ -95,24 +144,96 @@
         }
       }
     },
-    "MuiFab": { "styleOverrides": { "root": { "boxShadow": "0 10px 28px -8px rgba(139, 92, 246, 0.7)" } } },
-    "MuiIconButton": { "styleOverrides": { "root": { "borderRadius": 12 } } },
-    "MuiTabs": { "styleOverrides": { "indicator": { "height": 3, "borderRadius": 3 } } },
-    "MuiTab": { "styleOverrides": { "root": { "fontWeight": 700, "textTransform": "none" } } },
-    "MuiChip": { "styleOverrides": { "root": { "borderRadius": 10, "fontWeight": 500 } } },
+    "MuiFab": {
+      "styleOverrides": {
+        "root": {
+          "boxShadow": "0 10px 28px -8px rgba(139, 92, 246, 0.7)"
+        }
+      }
+    },
+    "MuiIconButton": {
+      "styleOverrides": {
+        "root": {
+          "borderRadius": 12
+        }
+      }
+    },
+    "MuiTabs": {
+      "styleOverrides": {
+        "indicator": {
+          "height": 3,
+          "borderRadius": 3,
+          "backgroundImage": "linear-gradient(90deg, transparent, rgba(236, 72, 153, 0.75))"
+        }
+      }
+    },
+    "MuiTab": {
+      "styleOverrides": {
+        "root": {
+          "fontWeight": 700,
+          "textTransform": "none"
+        }
+      }
+    },
+    "MuiChip": {
+      "styleOverrides": {
+        "root": {
+          "borderRadius": 10,
+          "fontWeight": 500
+        }
+      }
+    },
     "MuiDialog": {
       "styleOverrides": {
-        "paper": { "borderRadius": 20, "border": "1px solid rgba(139, 92, 246, 0.18)" },
-        "paperFullScreen": { "borderRadius": 0, "border": 0 }
+        "paper": {
+          "borderRadius": 20,
+          "border": "1px solid light-dark(rgba(124, 58, 237, 0.14), rgba(255, 255, 255, 0.08))",
+          "boxShadow": "0 24px 64px -16px rgba(0, 0, 0, 0.8)"
+        },
+        "paperFullScreen": {
+          "borderRadius": 0,
+          "border": 0
+        }
       }
     },
     "MuiMenu": {
       "styleOverrides": {
-        "paper": { "borderRadius": 14, "backgroundImage": "none", "border": "1px solid rgba(139, 92, 246, 0.18)" }
+        "paper": {
+          "borderRadius": 14,
+          "border": "1px solid light-dark(rgba(124, 58, 237, 0.14), rgba(255, 255, 255, 0.08))",
+          "boxShadow": "0 24px 64px -16px rgba(0, 0, 0, 0.8)"
+        }
       }
     },
-    "MuiMenuItem": { "styleOverrides": { "root": { "borderRadius": 10, "marginInline": 6 } } },
-    "MuiTooltip": { "styleOverrides": { "tooltip": { "borderRadius": 10, "fontWeight": 500 } } },
-    "MuiLinearProgress": { "styleOverrides": { "root": { "borderRadius": 99 } } }
+    "MuiMenuItem": {
+      "styleOverrides": {
+        "root": {
+          "borderRadius": 10,
+          "marginInline": 6
+        }
+      }
+    },
+    "MuiTooltip": {
+      "styleOverrides": {
+        "tooltip": {
+          "borderRadius": 10,
+          "fontWeight": 500
+        }
+      }
+    },
+    "MuiLinearProgress": {
+      "styleOverrides": {
+        "root": {
+          "borderRadius": 99
+        }
+      }
+    },
+    "MuiPaper": {
+      "styleOverrides": {
+        "root": {
+          "--Paper-overlay": "linear-gradient(light-dark(transparent, rgba(255, 255, 255, 0.025)), light-dark(transparent, rgba(255, 255, 255, 0.025))) !important"
+        }
+      }
+    }
   }
 }

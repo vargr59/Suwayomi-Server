@@ -218,6 +218,10 @@ object WebInterfaceManager {
             orgIndexHtml.writeText(indexHtmlWithSubpathInjection)
         }
 
+        if (serverConfig.webUIFlavor.value == WebUIFlavor.WEBUI) {
+            WebUIPdf.addTo(File(tempWebUIRoot))
+        }
+
         return tempWebUIRoot
     }
 
