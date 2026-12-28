@@ -112,6 +112,17 @@ suspend fun getChapterCbzPath(
     chapterId: Int,
 ): String = getChapterDownloadPath(mangaId, chapterId) + ".cbz"
 
+suspend fun getChapterPdfPath(
+    mangaId: Int,
+    title: String,
+    scanlator: String?,
+): String = getChapterDownloadPath(mangaId, title, scanlator) + ".pdf"
+
+suspend fun getChapterPdfPath(
+    mangaId: Int,
+    chapterId: Int,
+): String = getChapterDownloadPath(mangaId, chapterId) + ".pdf"
+
 suspend fun getChapterCachePath(
     mangaId: Int,
     title: String,
@@ -180,12 +191,17 @@ suspend fun updateChapterDownloadDir(
         val currentDownloadCbz = getChapterCbzPath(oldChapter.mangaId, oldChapter.name, oldChapter.scanlator)
         val newDownloadCbz = getChapterCbzPath(oldChapter.mangaId, newChapter.name, newChapter.scanlator)
 
+        val currentPdf = getChapterPdfPath(oldChapter.mangaId, oldChapter.name, oldChapter.scanlator)
+        val newPdf = getChapterPdfPath(oldChapter.mangaId, newChapter.name, newChapter.scanlator)
+
         val currentCacheDir = getChapterCachePath(oldChapter.mangaId, oldChapter.name, oldChapter.scanlator)
         val newCacheDir = getChapterCachePath(oldChapter.mangaId, newChapter.name, newChapter.scanlator)
 
         withIOContext {
             val dirRename = updateDownloadDir(currentDownloadDir, newDownloadDir, currentCacheDir, newCacheDir)
             val cbzRename = updateDownloadDir(currentDownloadCbz, newDownloadCbz, currentCacheDir, newCacheDir)
+
+            updateDir(currentPdf, newPdf)
 
             dirRename && cbzRename
         }

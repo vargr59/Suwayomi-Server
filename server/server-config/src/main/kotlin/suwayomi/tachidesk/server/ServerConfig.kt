@@ -225,6 +225,15 @@ class ServerConfig(
         defaultValue = false,
     )
 
+    // far away from the other numbers, so that new upstream settings can't take the same one
+    val downloadAsPdf: MutableStateFlow<Boolean> by BooleanSetting(
+        protoNumber = 90001,
+        group = SettingGroup.DOWNLOADER,
+        privacySafe = true,
+        defaultValue = true,
+        description = "Also save every downloaded chapter as a PDF, next to the chapter",
+    )
+
     val downloadsPath: MutableStateFlow<String> by PathSetting(
         protoNumber = 16,
         group = SettingGroup.DOWNLOADER,
