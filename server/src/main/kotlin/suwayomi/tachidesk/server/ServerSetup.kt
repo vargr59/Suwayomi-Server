@@ -61,6 +61,7 @@ import suwayomi.tachidesk.server.util.CEFManager
 import suwayomi.tachidesk.server.util.ConfigTypeRegistration
 import suwayomi.tachidesk.server.util.ExitCode
 import suwayomi.tachidesk.server.util.SystemTray
+import suwayomi.tachidesk.server.util.WebUITheme
 import suwayomi.tachidesk.server.util.shutdownApp
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -367,6 +368,8 @@ fun applicationSetup() {
             databaseUp()
         }
     }
+
+    WebUITheme.install()
 
     try {
         LocalSource.register()
