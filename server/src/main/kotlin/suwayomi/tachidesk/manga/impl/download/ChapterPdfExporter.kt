@@ -76,13 +76,13 @@ object ChapterPdfExporter {
         }
 
     internal suspend fun write(
-        pages: List<() -> ByteArray>,
+        pages: List<suspend () -> ByteArray>,
         pdfFile: File,
     ) {
         if (pages.isEmpty()) throw IOException("No pages to save as PDF")
 
         pdfFile.parentFile.mkdirs()
-        val tempFile = File(pdfFile.path + ".tmp")
+        val tempFile = File.createTempFile(pdfFile.name, ".tmp", pdfFile.parentFile)
         try {
             PDDocument(IOUtils.createTempFileOnlyStreamCache()).use { document ->
                 val images =

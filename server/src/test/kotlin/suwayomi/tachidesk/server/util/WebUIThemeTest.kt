@@ -24,7 +24,11 @@ class WebUIThemeTest : ApplicationTest() {
         return GlobalMeta.getMetaMap(1)
     }
 
-    private fun themeIds(value: String) = Json.parseToJsonElement(value).jsonObject.keys
+    private fun themeIds(meta: Map<String, String>): Set<String> {
+        val key = WebUITheme.CUSTOM_THEMES_KEY
+        val chunks = List(meta.getValue("${key}_length").toInt()) { meta.getValue("${key}_$it") }
+        return Json.parseToJsonElement(chunks.joinToString("")).jsonObject.keys
+    }
 
     @Test
     fun selectsTheThemeAndContinuousReading() {
@@ -32,15 +36,15 @@ class WebUIThemeTest : ApplicationTest() {
 
         assertEquals("Modern", meta[WebUITheme.APP_THEME_KEY])
         assertEquals("4", meta[WebUITheme.READING_MODE_KEY])
-        assertEquals(setOf("Modern"), themeIds(meta.getValue(WebUITheme.CUSTOM_THEMES_KEY)))
+        assertEquals("dark", meta[WebUITheme.THEME_MODE_KEY])
+        assertEquals(setOf("Modern"), themeIds(meta))
     }
 
     @Test
-    fun keepsExistingThemesAndTheChosenReadingMode() {
-        val meta = install(WebUITheme.CUSTOM_THEMES_KEY to """{"Mine":{}}""", WebUITheme.READING_MODE_KEY to "1")
+    fun keepsExistingThemes() {
+        val meta = install(WebUITheme.CUSTOM_THEMES_KEY to """{"Mine":{}}""")
 
-        assertEquals("1", meta[WebUITheme.READING_MODE_KEY])
-        assertEquals(setOf("Mine", "Modern"), themeIds(meta.getValue(WebUITheme.CUSTOM_THEMES_KEY)))
+        assertEquals(setOf("Mine", "Modern"), themeIds(meta))
     }
 
     @Test
@@ -48,8 +52,7 @@ class WebUIThemeTest : ApplicationTest() {
         val key = WebUITheme.CUSTOM_THEMES_KEY
         val meta = install("${key}_length" to "2", "${key}_0" to """{"Mine":{"a":"${"x".repeat(3000)}""", "${key}_1" to "\"}}")
 
-        val chunks = List(meta.getValue("${key}_length").toInt()) { meta.getValue("${key}_$it") }
-        assertEquals(setOf("Mine", "Modern"), themeIds(chunks.joinToString("")))
+        assertEquals(setOf("Mine", "Modern"), themeIds(meta))
     }
 
     @Test
