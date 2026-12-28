@@ -35,7 +35,6 @@ RUN userdel -r ubuntu && \
 COPY docker/scripts/create_server_conf.sh /home/suwayomi/create_server_conf.sh
 COPY docker/scripts/startup_script.sh /home/suwayomi/startup_script.sh
 COPY ${JAR_FILE} /home/suwayomi/startup/tachidesk_latest.jar
-COPY server/src/main/resources/custom-webui/ /home/suwayomi/custom-webui/
 
 RUN chmod 777 -R /home/suwayomi && \
     chown -R suwayomi:suwayomi /home/suwayomi

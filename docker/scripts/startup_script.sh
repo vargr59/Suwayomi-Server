@@ -8,20 +8,14 @@ echo "Suwayomi data location inside the container: /home/suwayomi/.local/share/T
 # make sure the server.conf file exists
 /home/suwayomi/create_server_conf.sh
 
-# install custom WebUI if present and not already installed, WEB_UI_FLAVOR=WEBUI goes back to the official one
-if [ "${WEB_UI_FLAVOR:-CUSTOM}" = "CUSTOM" ] && [ -f /home/suwayomi/custom-webui/index.html ]; then
-    WEBUI_DIR="/home/suwayomi/.local/share/Tachidesk/webUI"
-    mkdir -p "$WEBUI_DIR"
-    if ! cmp -s /home/suwayomi/custom-webui/index.html "$WEBUI_DIR/index.html" || ! cmp -s /home/suwayomi/custom-webui/revision "$WEBUI_DIR/revision"; then
-        cp /home/suwayomi/custom-webui/index.html "$WEBUI_DIR/index.html"
-        cp /home/suwayomi/custom-webui/revision "$WEBUI_DIR/revision"
-        echo "Custom WebUI installed"
-    fi
+# earlier images replaced the official WebUI with a page of their own, go back to the official one
+if grep -qs "Manga Reader</title>" /home/suwayomi/.local/share/Tachidesk/webUI/index.html; then
+    export WEB_UI_FLAVOR="WEBUI"
+    echo "Restoring the official WebUI"
 fi
 
 # set default values for environment variables:
 export TZ="${TZ:-Etc/UTC}"
-export WEB_UI_FLAVOR="${WEB_UI_FLAVOR:-CUSTOM}"
 
 # Getting passwords from files
 if [ -f "${SOCKS_PROXY_PASSWORD_FILE}" ]; then
