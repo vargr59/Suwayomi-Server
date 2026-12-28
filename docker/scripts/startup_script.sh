@@ -8,11 +8,11 @@ echo "Suwayomi data location inside the container: /home/suwayomi/.local/share/T
 # make sure the server.conf file exists
 /home/suwayomi/create_server_conf.sh
 
-# install custom WebUI if present and not already installed
-if [ -d /home/suwayomi/custom-webui ] && [ -f /home/suwayomi/custom-webui/index.html ]; then
+# install custom WebUI if present and not already installed, WEB_UI_FLAVOR=WEBUI goes back to the official one
+if [ "${WEB_UI_FLAVOR:-CUSTOM}" = "CUSTOM" ] && [ -f /home/suwayomi/custom-webui/index.html ]; then
     WEBUI_DIR="/home/suwayomi/.local/share/Tachidesk/webUI"
     mkdir -p "$WEBUI_DIR"
-    if [ ! -f "$WEBUI_DIR/revision" ] || ! cmp -s /home/suwayomi/custom-webui/revision "$WEBUI_DIR/revision"; then
+    if ! cmp -s /home/suwayomi/custom-webui/index.html "$WEBUI_DIR/index.html" || ! cmp -s /home/suwayomi/custom-webui/revision "$WEBUI_DIR/revision"; then
         cp /home/suwayomi/custom-webui/index.html "$WEBUI_DIR/index.html"
         cp /home/suwayomi/custom-webui/revision "$WEBUI_DIR/revision"
         echo "Custom WebUI installed"
@@ -72,6 +72,7 @@ sed -i -r "s/server.webUIUpdateCheckInterval = ([0-9]+|[a-zA-Z]+)( #)?/server.we
 
 # downloader
 sed -i -r "s/server.downloadAsCbz = ([0-9]+|[a-zA-Z]+)( #)?/server.downloadAsCbz = ${DOWNLOAD_AS_CBZ:-\1} #/" /home/suwayomi/.local/share/Tachidesk/server.conf
+sed -i -r "s/server.downloadAsPdf = ([0-9]+|[a-zA-Z]+)( #)?/server.downloadAsPdf = ${DOWNLOAD_AS_PDF:-\1} #/" /home/suwayomi/.local/share/Tachidesk/server.conf
 if [ -n "$DOWNLOAD_CONVERSIONS" ]; then
     perl -0777 -i -pe 's/server\.downloadConversions = ({[^#]*?}}?)/server.downloadConversions = $ENV{DOWNLOAD_CONVERSIONS}/gs' /home/suwayomi/.local/share/Tachidesk/server.conf
 fi

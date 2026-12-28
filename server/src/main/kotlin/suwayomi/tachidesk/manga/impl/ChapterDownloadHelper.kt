@@ -1,10 +1,13 @@
 package suwayomi.tachidesk.manga.impl
 
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.manga.impl.chapter.getChapterDownloadReady
+import suwayomi.tachidesk.manga.impl.download.ChapterPdfExporter
 import suwayomi.tachidesk.manga.impl.download.fileProvider.ChaptersFilesProvider
 import suwayomi.tachidesk.manga.impl.download.fileProvider.impl.ArchiveProvider
 import suwayomi.tachidesk.manga.impl.download.fileProvider.impl.FolderProvider
@@ -21,6 +24,8 @@ import java.io.File
 import java.io.InputStream
 
 object ChapterDownloadHelper {
+    private val logger = KotlinLogging.logger {}
+
     suspend fun getImage(
         mangaId: Int,
         chapterId: Int,
@@ -46,7 +51,22 @@ object ChapterDownloadHelper {
         download: DownloadQueueItem,
         scope: CoroutineScope,
         step: suspend (DownloadQueueItem?, Boolean) -> Unit,
-    ): Boolean = provider(mangaId, chapterId).download().execute(download, scope, step)
+    ): Boolean {
+        val isDownloaded = provider(mangaId, chapterId).download().execute(download, scope, step)
+
+        if (isDownloaded && serverConfig.downloadAsPdf.value) {
+            try {
+                ChapterPdfExporter.export(mangaId, chapterId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // the chapter itself is downloaded, retrying the download would not help
+                logger.error(e) { "Failed to save chapter $chapterId of manga $mangaId as PDF" }
+            }
+        }
+
+        return isDownloaded
+    }
 
     // return the appropriate provider based on how the download was saved. For the logic is simple but will evolve when new types of downloads are available
     private suspend fun provider(
