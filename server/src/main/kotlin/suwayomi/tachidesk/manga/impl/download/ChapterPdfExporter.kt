@@ -13,6 +13,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.apache.commons.compress.archivers.zip.ZipFile
+import org.apache.pdfbox.Loader
 import org.apache.pdfbox.io.IOUtils
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.PDPage
@@ -25,7 +26,6 @@ import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
 import suwayomi.tachidesk.manga.impl.util.getChapterPdfPath
 import suwayomi.tachidesk.manga.impl.util.storage.ImageUtil
-import suwayomi.tachidesk.manga.impl.util.storage.NoImageException
 import suwayomi.tachidesk.util.ConversionUtil
 import java.awt.Color
 import java.awt.image.BufferedImage
@@ -45,16 +45,23 @@ object ChapterPdfExporter {
 
     private const val JPEG_QUALITY = 0.9f
 
-    /** @property missingPages pages that are not in the PDF because the source has no image for them */
-    data class ExportedPdf(
-        val file: File,
-        val missingPages: Int,
-    )
+    /** @return the PDF of a downloaded chapter, which is only created if there is no complete one yet */
+    suspend fun getOrCreate(
+        mangaId: Int,
+        chapterId: Int,
+    ): File = save(mangaId, chapterId, keepExisting = true)
 
+    /** Creates the PDF of a downloaded chapter with all of its pages. There is no PDF if a page is missing. */
     suspend fun export(
         mangaId: Int,
         chapterId: Int,
-    ): ExportedPdf =
+    ): File = save(mangaId, chapterId, keepExisting = false)
+
+    private suspend fun save(
+        mangaId: Int,
+        chapterId: Int,
+        keepExisting: Boolean,
+    ): File =
         withIOContext {
             val cbzFile = File(getChapterCbzPath(mangaId, chapterId))
             val chapterFolder = File(getChapterDownloadPath(mangaId, chapterId))
@@ -64,84 +71,111 @@ object ChapterPdfExporter {
             suspend fun ByteArray.orFromSource(index: Int): ByteArray =
                 if (isNotEmpty()) this else Page.getPageImage(mangaId, chapterId, index = index).first.use { it.readBytes() }
 
-            val missingPages =
-                if (cbzFile.exists()) {
-                    ZipFile.builder().setFile(cbzFile).get().use { zipFile ->
-                        val pages =
-                            zipFile.entries
-                                .toList()
-                                .filter { !it.isDirectory && it.name != COMIC_INFO_FILE }
-                                .sortedBy { it.name }
-                        write(
-                            pages.mapIndexed { index, entry ->
-                                { zipFile.getInputStream(entry).use { it.readBytes() }.orFromSource(index) }
-                            },
-                            pdfFile,
-                        )
+            suspend fun save(pages: List<suspend () -> ByteArray>) {
+                if (pdfFile.exists()) {
+                    if (isPartial(pdfFile, pages.size)) {
+                        logger.warn { "deleting $pdfFile, it does not have all ${pages.size} pages" }
+                        pdfFile.delete()
+                    } else if (keepExisting) {
+                        return
                     }
-                } else {
-                    val pages =
-                        chapterFolder
-                            .listFiles()
-                            .orEmpty()
-                            .filter { it.isFile && it.name != COMIC_INFO_FILE }
-                            .sortedBy { it.name }
-                    write(pages.mapIndexed { index, file -> { file.readBytes().orFromSource(index) } }, pdfFile)
                 }
-
-            if (missingPages > 0) {
-                logger.warn { "saved $pdfFile without $missingPages pages, the source has no image for them" }
-            } else {
+                write(pages, pdfFile)
                 logger.debug { "saved $pdfFile" }
             }
-            ExportedPdf(pdfFile, missingPages)
+
+            if (cbzFile.exists()) {
+                ZipFile.builder().setFile(cbzFile).get().use { zipFile ->
+                    val pages =
+                        zipFile.entries
+                            .toList()
+                            .filter { !it.isDirectory && it.name != COMIC_INFO_FILE }
+                            .sortedBy { it.name }
+                    save(
+                        pages.mapIndexed { index, entry ->
+                            { zipFile.getInputStream(entry).use { it.readBytes() }.orFromSource(index) }
+                        },
+                    )
+                }
+            } else {
+                val pages =
+                    chapterFolder
+                        .listFiles()
+                        .orEmpty()
+                        .filter { it.isFile && it.name != COMIC_INFO_FILE }
+                        .sortedBy { it.name }
+                save(pages.mapIndexed { index, file -> { file.readBytes().orFromSource(index) } })
+            }
+            pdfFile
         }
 
-    /** @return the number of pages that were left out because the source has no image for them */
+    /**
+     * Whether a previous version, which left out missing pages, saved the PDF without all pages. The folder can also have
+     * PDFs of other programs, which are never partial.
+     */
+    private fun isPartial(
+        pdfFile: File,
+        pageCount: Int,
+    ): Boolean =
+        try {
+            Loader.loadPDF(pdfFile).use { document ->
+                val isFromOtherProgram = document.documentInformation.run { producer != null || creator != null }
+                !isFromOtherProgram &&
+                    document.numberOfPages == 1 &&
+                    (
+                        document
+                            .getPage(0)
+                            .resources
+                            ?.xObjectNames
+                            ?.count() ?: 0
+                    ) in 1 until pageCount
+            }
+        } catch (e: IOException) {
+            logger.warn(e) { "Failed to read $pdfFile" }
+            false
+        }
+
+    /** Either saves all pages or fails without leaving a file behind. */
     internal suspend fun write(
         pages: List<suspend () -> ByteArray>,
         pdfFile: File,
-    ): Int {
+    ) {
         if (pages.isEmpty()) throw IOException("No pages to save as PDF")
 
         pdfFile.parentFile.mkdirs()
         val tempFile = File.createTempFile(pdfFile.name, ".tmp", pdfFile.parentFile)
-        return try {
-            val missingPages =
-                PDDocument(IOUtils.createTempFileOnlyStreamCache()).use { document ->
-                    val images =
-                        pages.mapNotNull { readPage ->
-                            currentCoroutineContext().ensureActive()
-                            try {
-                                toPdfImage(document, readPage())
-                            } catch (_: NoImageException) {
-                                null
-                            }
-                        }
-                    if (images.isEmpty()) throw IOException("The source has no image for any page")
-
-                    val heights = images.map { it.height * PAGE_WIDTH / it.width }
-                    val scale = maxOf(1f, heights.sum() / MAX_PAGE_HEIGHT)
-                    val pageWidth = PAGE_WIDTH / scale
-                    val pageHeight = heights.sum() / scale
-
-                    val page = PDPage(PDRectangle(pageWidth, pageHeight))
-                    page.userUnit = scale
-                    document.addPage(page)
-
-                    PDPageContentStream(document, page).use { content ->
-                        var y = pageHeight
-                        images.zip(heights).forEach { (image, height) ->
-                            y -= height / scale
-                            content.drawImage(image, 0f, y, pageWidth, height / scale)
+        try {
+            PDDocument(IOUtils.createTempFileOnlyStreamCache()).use { document ->
+                val images =
+                    pages.mapIndexed { index, readPage ->
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            toPdfImage(document, readPage())
+                        } catch (e: IOException) {
+                            throw IOException("Page ${index + 1} of ${pages.size} is missing: ${e.message}", e)
                         }
                     }
 
-                    document.save(tempFile)
-                    pages.size - images.size
+                val heights = images.map { it.height * PAGE_WIDTH / it.width }
+                val scale = maxOf(1f, heights.sum() / MAX_PAGE_HEIGHT)
+                val pageWidth = PAGE_WIDTH / scale
+                val pageHeight = heights.sum() / scale
+
+                val page = PDPage(PDRectangle(pageWidth, pageHeight))
+                page.userUnit = scale
+                document.addPage(page)
+
+                PDPageContentStream(document, page).use { content ->
+                    var y = pageHeight
+                    images.zip(heights).forEach { (image, height) ->
+                        y -= height / scale
+                        content.drawImage(image, 0f, y, pageWidth, height / scale)
+                    }
                 }
+
+                document.save(tempFile)
+            }
             Files.move(tempFile.toPath(), pdfFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            missingPages
         } finally {
             tempFile.delete()
         }
