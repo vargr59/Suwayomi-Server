@@ -7,7 +7,11 @@ package suwayomi.tachidesk.manga.impl.download
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.rendering.PDFRenderer
@@ -37,6 +41,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class ChapterPdfExporterTest : ApplicationTest() {
     @TempDir
@@ -134,6 +139,14 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 val (stream, fileName, size) = ChapterDownloadHelper.getPdfForDownload(1, mangaId, 1)
                 stream.use { assertEquals(size, it.readBytes().size.toLong()) }
                 assertEquals("PDF_EXPORT_TEST - Chapter 1.pdf", fileName)
+                assertTrue(pdf.exists())
+
+                pdf.delete()
+                assertEquals(1, ChapterPdfQueue.add(listOf(chapterId, -1)).total)
+                withContext(Dispatchers.Default) {
+                    withTimeout(10.seconds) { ChapterPdfQueue.status.first { it.done == it.total } }
+                }
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), ChapterPdfQueue.status.value)
                 assertTrue(pdf.exists())
 
                 pdf.delete()

@@ -14,14 +14,18 @@ import suwayomi.tachidesk.manga.impl.Chapter
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.impl.Manga
 import suwayomi.tachidesk.manga.impl.Page
+import suwayomi.tachidesk.manga.impl.download.ChapterPdfQueue
 import suwayomi.tachidesk.manga.impl.sync.KoreaderSyncService
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.future
 import suwayomi.tachidesk.server.JavalinSetup.getAttribute
 import suwayomi.tachidesk.server.settings.userConfig
 import suwayomi.tachidesk.server.settings.value
+import suwayomi.tachidesk.server.user.UserPermission
+import suwayomi.tachidesk.server.user.requirePermissions
 import suwayomi.tachidesk.server.user.requireUser
 import suwayomi.tachidesk.server.user.requireUserWithBasicFallback
+import suwayomi.tachidesk.server.util.formParam
 import suwayomi.tachidesk.server.util.handler
 import suwayomi.tachidesk.server.util.pathParam
 import suwayomi.tachidesk.server.util.queryParam
@@ -197,6 +201,42 @@ object MangaController {
             withResults = {
                 httpCode(HttpStatus.OK)
                 httpCode(HttpStatus.NOT_FOUND)
+            },
+        )
+
+    val createChapterPdfs =
+        handler(
+            formParam<String>("chapterIds"),
+            documentWith = {
+                withOperation {
+                    summary("Create PDFs of downloaded chapters")
+                    description("Creates the missing PDFs of the specified, comma separated chapters in the background.")
+                }
+            },
+            behaviorOf = { ctx, chapterIds ->
+                val user = ctx.getAttribute(Attribute.TachideskUser)
+                user.requireUser()
+                user.requirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
+                ctx.json(ChapterPdfQueue.add(chapterIds.split(",").mapNotNull { it.trim().toIntOrNull() }))
+            },
+            withResults = {
+                json<ChapterPdfQueue.Status>(HttpStatus.OK)
+            },
+        )
+
+    val chapterPdfStatus =
+        handler(
+            documentWith = {
+                withOperation {
+                    summary("Get the progress of the PDF creation")
+                }
+            },
+            behaviorOf = { ctx ->
+                ctx.getAttribute(Attribute.TachideskUser).requireUser()
+                ctx.json(ChapterPdfQueue.status.value)
+            },
+            withResults = {
+                json<ChapterPdfQueue.Status>(HttpStatus.OK)
             },
         )
 }
