@@ -20,7 +20,6 @@
             saveSelected: 'Create PDFs of selected',
             creating: (done, total) => `Creating PDFs on the server: ${done} / ${total}`,
             created: (count) => `${count} PDFs are ready`,
-            createIncomplete: (count) => `${count} with missing pages (the source has no image)`,
             createFailed: (count) => `${count} failed`,
             setting: 'Save downloaded chapters as PDF',
             preparing: 'Preparing the PDF…',
@@ -33,7 +32,6 @@
             saveSelected: 'Créer les PDF de la sélection',
             creating: (done, total) => `Création des PDF sur le serveur : ${done} / ${total}`,
             created: (count) => `${count} PDF prêts`,
-            createIncomplete: (count) => `${count} avec des pages manquantes (la source n'a pas d'image)`,
             createFailed: (count) => `${count} en échec`,
             setting: 'Enregistrer les chapitres téléchargés en PDF',
             preparing: 'Préparation du PDF…',
@@ -153,9 +151,6 @@
                 status = await (await request('v1/chapter/pdf')).json();
             }
             const result = [texts.created(status.done - status.failed)];
-            if (status.incomplete) {
-                result.push(texts.createIncomplete(status.incomplete));
-            }
             if (status.failed) {
                 result.push(texts.createFailed(status.failed));
             }

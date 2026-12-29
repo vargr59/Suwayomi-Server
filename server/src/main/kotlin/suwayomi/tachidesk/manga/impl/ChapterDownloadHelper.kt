@@ -16,7 +16,6 @@ import suwayomi.tachidesk.manga.impl.download.fileProvider.impl.FolderProvider
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
 import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
-import suwayomi.tachidesk.manga.impl.util.getChapterPdfPath
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
@@ -194,9 +193,7 @@ object ChapterDownloadHelper {
         val fileName = getChapterWithCbzFileName(chapter.id).second.removeSuffix(".cbz") + ".pdf"
 
         if (chapter.downloaded) {
-            val pdfFile =
-                File(getChapterPdfPath(mangaId, chapter.id)).takeIf { it.exists() }
-                    ?: ChapterPdfExporter.export(mangaId, chapter.id).file
+            val pdfFile = ChapterPdfExporter.getOrCreate(mangaId, chapter.id)
             return Triple(pdfFile.inputStream(), fileName, pdfFile.length())
         }
 

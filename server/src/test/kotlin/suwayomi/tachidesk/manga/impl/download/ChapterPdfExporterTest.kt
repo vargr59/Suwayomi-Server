@@ -22,6 +22,8 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.apache.commons.compress.archivers.zip.ZipFile
 import org.apache.pdfbox.Loader
+import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.rendering.PDFRenderer
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.batchInsert
@@ -192,7 +194,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
         }
 
     @Test
-    fun fetchesPagesThatAreEmptyInTheDownloadFromTheSource() =
+    fun onlySavesPdfsWithAllPages() =
         runTest {
             val mangaId = createLibraryManga("PDF_EMPTY_PAGES_TEST")
             val chapterId =
@@ -218,6 +220,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
             val image = image(Color.RED, 100, 200, "jpg")
             val fetchCounts = IntArray(4)
             var isPage3Available = false
+            var isPage4Available = false
             val source = mockk<HttpSource>()
             coEvery { source.getImage(any()) } answers {
                 val index = firstArg<SourcePage>().index
@@ -227,7 +230,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
                         0 -> false
                         1 -> fetchCounts[index] == 1
                         2 -> !isPage3Available
-                        else -> true
+                        else -> !isPage4Available
                     }
                 imageResponse(if (isEmpty) ByteArray(0) else image)
             }
@@ -236,6 +239,8 @@ class ChapterPdfExporterTest : ApplicationTest() {
             val isCbz = serverConfig.downloadAsCbz.value
             val cbzFile = File(getChapterCbzPath(mangaId, chapterId))
             val pdfFile = File(getChapterPdfPath(mangaId, chapterId))
+            // the path contains the name of the source
+            val cacheFolder = File(getChapterCachePath(mangaId, chapterId))
             try {
                 serverConfig.downloadAsCbz.value = true
                 serverConfig.downloadAsPdf.value = false
@@ -256,19 +261,45 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertContentEquals(image, Page.getPageImage(mangaId, chapterId, index = 2).first.use { it.readBytes() })
                 assertFailsWith<NoImageException> { Page.getPageImage(mangaId, chapterId, index = 3) }
 
-                ChapterPdfQueue.add(listOf(chapterId))
-                withContext(Dispatchers.Default) {
-                    withTimeout(30.seconds) { ChapterPdfQueue.status.first { it.done == it.total } }
+                suspend fun createPdf(): ChapterPdfQueue.Status {
+                    ChapterPdfQueue.add(listOf(chapterId))
+                    withContext(Dispatchers.Default) {
+                        withTimeout(30.seconds) { ChapterPdfQueue.status.first { it.done == it.total } }
+                    }
+                    return ChapterPdfQueue.status.value
                 }
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, incomplete = 1), ChapterPdfQueue.status.value)
-                Loader.loadPDF(pdfFile).use { assertEquals(595f * 6, it.getPage(0).mediaBox.height) }
+
+                // PDFs of other programs are kept
+                PDDocument().use {
+                    it.addPage(PDPage())
+                    it.documentInformation.producer = "Other program"
+                    it.save(pdfFile.apply { parentFile.mkdirs() })
+                }
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), createPdf())
+                assertTrue(pdfFile.exists())
+
+                // a previous version could save a PDF without the missing page
+                ChapterPdfExporter.write(List(3) { { image } }, pdfFile)
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 1), createPdf())
+                assertContentEquals(emptyArray(), pdfFile.parentFile.list())
+
+                ChapterPdfExporter.write(List(3) { { image } }, pdfFile)
+                isPage4Available = true
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), createPdf())
+                Loader.loadPDF(pdfFile).use { assertEquals(595f * 8, it.getPage(0).mediaBox.height) }
+
+                val lastModified = pdfFile.lastModified()
+                val fetchCount = fetchCounts.sum()
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), createPdf())
+                assertEquals(lastModified, pdfFile.lastModified())
+                assertEquals(fetchCount, fetchCounts.sum())
             } finally {
                 GetSource.unregisterSource(1L)
                 serverConfig.downloadAsCbz.value = isCbz
                 serverConfig.downloadAsPdf.value = true
                 cbzFile.parentFile.deleteRecursively()
                 pdfFile.parentFile.deleteRecursively()
-                File(getChapterCachePath(mangaId, chapterId)).deleteRecursively()
+                cacheFolder.deleteRecursively()
             }
         }
 

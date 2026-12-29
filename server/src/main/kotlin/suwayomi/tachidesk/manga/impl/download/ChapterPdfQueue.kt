@@ -23,18 +23,14 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
-import suwayomi.tachidesk.manga.impl.util.getChapterPdfPath
 import suwayomi.tachidesk.manga.model.table.ChapterTable
-import java.io.File
 
 /** Creates the missing PDFs of chapters that are already downloaded, one after the other. */
 object ChapterPdfQueue {
-    /** @property incomplete PDFs without the pages for which the source has no image */
     data class Status(
         val total: Int = 0,
         val done: Int = 0,
         val failed: Int = 0,
-        val incomplete: Int = 0,
     )
 
     private val logger = KotlinLogging.logger {}
@@ -49,24 +45,15 @@ object ChapterPdfQueue {
     init {
         scope.launch {
             for ((mangaId, chapterId) in queue) {
-                val missingPages =
+                val isSaved =
                     try {
-                        if (File(getChapterPdfPath(mangaId, chapterId)).exists()) {
-                            0
-                        } else {
-                            ChapterPdfExporter.export(mangaId, chapterId).missingPages
-                        }
+                        ChapterPdfExporter.getOrCreate(mangaId, chapterId)
+                        true
                     } catch (e: Exception) {
                         logger.error(e) { "Failed to save chapter $chapterId of manga $mangaId as PDF" }
-                        null
+                        false
                     }
-                statusFlow.update {
-                    it.copy(
-                        done = it.done + 1,
-                        failed = it.failed + if (missingPages == null) 1 else 0,
-                        incomplete = it.incomplete + if (missingPages != null && missingPages > 0) 1 else 0,
-                    )
-                }
+                statusFlow.update { it.copy(done = it.done + 1, failed = it.failed + if (isSaved) 0 else 1) }
             }
         }
     }
