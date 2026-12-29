@@ -149,12 +149,26 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), ChapterPdfQueue.status.value)
                 assertTrue(pdf.exists())
 
+                serverConfig.pdfDownloadsPath.value = dir.path
+                val otherFile = File(dir, "PDF_EXPORT_TEST/other.cbz")
+                otherFile.parentFile.mkdirs()
+                otherFile.createNewFile()
+                ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
+                assertTrue(File(dir, "PDF_EXPORT_TEST/Chapter 1.pdf").exists())
+                assertTrue(updateMangaDownloadDir(mangaId, "PDF_EXPORT_TEST", sourceName, "PDF_RENAMED_TEST"))
+                assertTrue(File(dir, "PDF_RENAMED_TEST/Chapter 1.pdf").exists())
+                assertContentEquals(arrayOf("other.cbz"), otherFile.parentFile.list())
+                assertTrue(updateMangaDownloadDir(mangaId, "PDF_RENAMED_TEST", sourceName, "PDF_EXPORT_TEST"))
+                assertFalse(File(dir, "PDF_RENAMED_TEST").exists())
+                serverConfig.pdfDownloadsPath.value = ""
+
                 pdf.delete()
                 serverConfig.downloadAsPdf.value = false
                 ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
                 assertFalse(pdf.exists())
             } finally {
                 serverConfig.downloadAsPdf.value = true
+                serverConfig.pdfDownloadsPath.value = ""
                 chapterFolder.parentFile.deleteRecursively()
                 pdfFolder.deleteRecursively()
             }

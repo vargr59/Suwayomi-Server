@@ -19,8 +19,10 @@ import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.server.ApplicationDirs
+import suwayomi.tachidesk.server.serverConfig
 import uy.kohesive.injekt.injectLazy
 import xyz.nulldev.androidcompat.util.SafePath
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.Path
 import kotlin.io.path.moveTo
@@ -48,21 +50,22 @@ private suspend fun getMangaDir(mangaId: Int): String =
         getMangaDir(mangaEntry[MangaTable.title], source.toString())
     }
 
+private fun getChapterDirName(
+    title: String,
+    scanlator: String?,
+): String =
+    SafePath.buildValidFilename(
+        when {
+            scanlator != null -> "${scanlator}_$title"
+            else -> title
+        },
+    )
+
 private suspend fun getChapterDir(
     mangaId: Int,
     title: String,
     scanlator: String?,
-): String {
-    val chapterDir =
-        SafePath.buildValidFilename(
-            when {
-                scanlator != null -> "${scanlator}_$title"
-                else -> title
-            },
-        )
-
-    return getMangaDir(mangaId) + "/" + chapterDir
-}
+): String = getMangaDir(mangaId) + "/" + getChapterDirName(title, scanlator)
 
 private suspend fun getChapterDir(
     mangaId: Int,
@@ -85,10 +88,16 @@ fun getMangaDownloadDir(
 
 suspend fun getMangaDownloadDir(mangaId: Int): String = applicationDirs.mangaDownloadsRoot + "/" + getMangaDir(mangaId)
 
+/** A custom folder has no folders for the sources, [dir] starts with the one of the source. */
+private fun getPdfPath(dir: String): String {
+    val customPath = serverConfig.pdfDownloadsPath.value
+    return if (customPath.isBlank()) "${applicationDirs.mangaPdfRoot}/$dir" else "$customPath/${dir.substringAfter("/")}"
+}
+
 private fun getMangaPdfDir(
     title: String,
     sourceName: String,
-): String = applicationDirs.mangaPdfRoot + "/" + getMangaDir(title, sourceName)
+): String = getPdfPath(getMangaDir(title, sourceName))
 
 fun getMangaCacheDir(
     title: String,
@@ -121,12 +130,12 @@ suspend fun getChapterPdfPath(
     mangaId: Int,
     title: String,
     scanlator: String?,
-): String = applicationDirs.mangaPdfRoot + "/" + getChapterDir(mangaId, title, scanlator) + ".pdf"
+): String = getPdfPath(getChapterDir(mangaId, title, scanlator)) + ".pdf"
 
 suspend fun getChapterPdfPath(
     mangaId: Int,
     chapterId: Int,
-): String = applicationDirs.mangaPdfRoot + "/" + getChapterDir(mangaId, chapterId) + ".pdf"
+): String = getPdfPath(getChapterDir(mangaId, chapterId)) + ".pdf"
 
 suspend fun getChapterCachePath(
     mangaId: Int,
@@ -213,6 +222,31 @@ suspend fun updateChapterDownloadDir(
     }
 }
 
+/** A custom folder can be shared with other sources and other files, so that only the PDFs of the manga are moved. */
+private suspend fun movePdfs(
+    mangaId: Int,
+    currentDir: File,
+    newDir: File,
+) {
+    if (currentDir == newDir || !currentDir.exists()) {
+        return
+    }
+
+    val fileNames =
+        suspendTransaction {
+            ChapterTable
+                .selectAll()
+                .where { ChapterTable.manga eq mangaId }
+                .map { getChapterDirName(it[ChapterTable.name], it[ChapterTable.scanlator]) + ".pdf" }
+        }
+    newDir.mkdirs()
+    fileNames.distinct().forEach { updateDir(File(currentDir, it).path, File(newDir, it).path) }
+
+    // only deletes empty folders
+    currentDir.delete()
+    newDir.delete()
+}
+
 /** return value says if rename/move was successful */
 suspend fun updateMangaDownloadDir(
     mangaId: Int,
@@ -228,7 +262,13 @@ suspend fun updateMangaDownloadDir(
         val newCacheDir = getMangaCacheDir(newTitle, sourceName)
 
         withIOContext {
-            updateDir(getMangaPdfDir(title, sourceName), getMangaPdfDir(newTitle, sourceName))
+            val currentPdfDir = getMangaPdfDir(title, sourceName)
+            val newPdfDir = getMangaPdfDir(newTitle, sourceName)
+            if (serverConfig.pdfDownloadsPath.value.isBlank()) {
+                updateDir(currentPdfDir, newPdfDir)
+            } else {
+                movePdfs(mangaId, File(currentPdfDir), File(newPdfDir))
+            }
 
             updateDownloadDir(currentDownloadDir, newDownloadDir, currentCacheDir, newCacheDir)
         }
