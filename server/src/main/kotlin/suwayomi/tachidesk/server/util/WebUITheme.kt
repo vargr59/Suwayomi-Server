@@ -29,12 +29,14 @@ object WebUITheme {
     const val READING_MODE_KEY = "webUI_readingMode"
     const val THEME_MODE_KEY = "webUI_themeMode"
     const val PAGE_SCALE_MODE_KEY = "webUI_pageScaleMode"
+    const val TAP_ZONE_PREVIEW_KEY = "webUI_shouldShowTapZoneLayoutPreview"
+    const val READING_MODE_PREVIEW_KEY = "webUI_shouldShowReadingModePreview"
 
     /** Version of the theme that was installed last */
     const val INSTALLED_VERSION_KEY = "modernTheme_version"
 
     /** Increase to install the theme again on existing installations */
-    private const val VERSION = 3
+    private const val VERSION = 4
 
     /** "ReadingMode.WEBTOON" of the WebUI: continuous vertical scrolling without gaps */
     private const val CONTINUOUS_READING_MODE = "4"
@@ -52,6 +54,11 @@ object WebUITheme {
                     READING_MODE_KEY to CONTINUOUS_READING_MODE,
                 ),
             3 to mapOf(PAGE_SCALE_MODE_KEY to FIT_WIDTH_PAGE_SCALE_MODE),
+            4 to
+                mapOf(
+                    TAP_ZONE_PREVIEW_KEY to "false",
+                    READING_MODE_PREVIEW_KEY to "false",
+                ),
         )
 
     /** The WebUI splits longer values into "<key>_<index>" and "<key>_length" */

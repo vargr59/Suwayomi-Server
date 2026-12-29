@@ -85,8 +85,8 @@ object Page {
             if (chapterEntry[ChapterTable.isDownloaded]) {
                 return ChapterDownloadHelper.getImage(mangaId, chapterId, index)
             }
-        } catch (_: Exception) {
-            // ignore and fetch again
+        } catch (e: Exception) {
+            logger.warn(e) { "Failed to read page $index of the downloaded chapter $chapterId, fetching it from the source" }
         }
 
         val pageEntry =
