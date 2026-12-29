@@ -8,6 +8,7 @@ package suwayomi.tachidesk.manga.impl.util.storage
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
 import okhttp3.Request
@@ -236,6 +237,57 @@ class ImageResponseTest {
             assertTrue(stream.use { it.readBytes() }.contentEquals(newImage))
             assertFalse(File(tempDir, "1.tmp").exists())
             assertEquals(listOf("1.jpg"), filesInDir())
+        }
+
+    @Test
+    fun downloadsAgainWhenTheCachedFileIsEmpty() =
+        runBlocking {
+            cachedFile(content = ByteArray(0))
+
+            val (stream, mime) = ImageResponse.getImageResponse(saveDir, fileName) { response(contentType = "image/png") }
+
+            assertEquals("image/png", mime)
+            assertTrue(stream.use { it.readBytes() }.contentEquals(newImage))
+            assertEquals(listOf("1.png"), filesInDir())
+        }
+
+    @Test
+    fun retriesWhenTheSourceSendsAnEmptyFile() =
+        runTest {
+            var fetchCount = 0
+
+            val (stream, _) =
+                ImageResponse.getImageResponse(saveDir, fileName) {
+                    fetchCount++
+                    response(body = if (fetchCount < 3) ByteArray(0) else newImage)
+                }
+
+            assertEquals(3, fetchCount)
+            assertTrue(stream.use { it.readBytes() }.contentEquals(newImage))
+            assertEquals(listOf("1.jpg"), filesInDir())
+        }
+
+    @Test
+    fun savesNothingWhenTheSourceNeverSendsAnImage() =
+        runTest {
+            listOf(
+                { response(body = ByteArray(0)) },
+                { response(body = "<html>blocked</html>".toByteArray(), contentType = "text/html") },
+            ).forEach { fetch ->
+                assertFailsWith<NoImageException> { ImageResponse.getImageResponse(saveDir, fileName) { fetch() } }
+                assertTrue(filesInDir().isEmpty())
+            }
+        }
+
+    @Test
+    fun keepsTheStaleCachedImageWhenTheNewImageIsEmpty() =
+        runBlocking {
+            cachedFile(lastModified = 1_000L)
+
+            val (stream, _) =
+                ImageResponse.getImageResponse(saveDir, fileName, staleBefore = 5_000L) { response(body = ByteArray(0)) }
+
+            assertTrue(stream.use { it.readBytes() }.contentEquals(oldImage))
         }
 
     @Test
