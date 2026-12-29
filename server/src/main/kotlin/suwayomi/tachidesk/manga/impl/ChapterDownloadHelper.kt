@@ -196,7 +196,7 @@ object ChapterDownloadHelper {
         if (chapter.downloaded) {
             val pdfFile =
                 File(getChapterPdfPath(mangaId, chapter.id)).takeIf { it.exists() }
-                    ?: ChapterPdfExporter.export(mangaId, chapter.id)
+                    ?: ChapterPdfExporter.export(mangaId, chapter.id).file
             return Triple(pdfFile.inputStream(), fileName, pdfFile.length())
         }
 

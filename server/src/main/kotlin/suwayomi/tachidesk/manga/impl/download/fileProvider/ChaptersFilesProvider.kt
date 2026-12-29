@@ -24,9 +24,11 @@ import suwayomi.tachidesk.manga.impl.util.getChapterCachePath
 import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
 import suwayomi.tachidesk.manga.impl.util.storage.ImageResponse
+import suwayomi.tachidesk.manga.impl.util.storage.NoImageException
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 
 sealed class FileType {
@@ -84,7 +86,15 @@ abstract class ChaptersFilesProvider<Type : FileType>(
         val image = images[index]
         val imageFileType = image.getExtension()
 
-        return Pair(getImageInputStream(image).buffered(), MimeUtils.guessMimeTypeFromExtension(imageFileType) ?: "image/$imageFileType")
+        val stream = getImageInputStream(image).buffered()
+        stream.mark(1)
+        if (stream.read() == -1) {
+            stream.close()
+            throw IOException("${image.getName()} is empty")
+        }
+        stream.reset()
+
+        return Pair(stream, MimeUtils.guessMimeTypeFromExtension(imageFileType) ?: "image/$imageFileType")
     }
 
     suspend fun getImageCount(): Int = getImageFiles().filter { it.getName() != COMIC_INFO_FILE }.size
@@ -137,8 +147,8 @@ abstract class ChaptersFilesProvider<Type : FileType>(
             var pageProgressJob: Job? = null
             val fileName = Page.getPageName(pageNum, pageCount) // might have to change this to index stored in database
 
-            val pageExistsInFinalDownloadFolder = ImageResponse.findFileNameStartingWith(finalDownloadFolder, fileName) != null
-            val pageExistsInCacheDownloadFolder = ImageResponse.findFileNameStartingWith(cacheChapterDir, fileName) != null
+            val pageExistsInFinalDownloadFolder = ImageResponse.findSavedImage(finalDownloadFolder, fileName) != null
+            val pageExistsInCacheDownloadFolder = ImageResponse.findSavedImage(cacheChapterDir, fileName) != null
 
             val doesPageAlreadyExist = pageExistsInFinalDownloadFolder || pageExistsInCacheDownloadFolder
             if (doesPageAlreadyExist) {
@@ -166,6 +176,11 @@ abstract class ChaptersFilesProvider<Type : FileType>(
                                     ) // don't throw on canceled download here since we can't do anything
                                 }.launchIn(scope)
                     }
+            } catch (e: NoImageException) {
+                // some sources never send an image for certain pages, these must not block the whole chapter
+                // the empty file keeps the page numbers, the page gets fetched from the source again when it is needed
+                logger.warn(e) { "No image for page ${pageNum + 1}/$pageCount of chapter $chapterId (manga $mangaId)" }
+                File(downloadCacheFolder, "$fileName.jpg").createNewFile()
             } finally {
                 // always cancel the page progress job even if it throws an exception to avoid memory leaks
                 pageProgressJob?.cancel()

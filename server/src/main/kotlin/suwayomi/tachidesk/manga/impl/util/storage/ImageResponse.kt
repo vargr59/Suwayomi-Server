@@ -7,6 +7,7 @@ package suwayomi.tachidesk.manga.impl.util.storage
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import kotlinx.coroutines.delay
 import libcore.net.MimeUtils
 import okhttp3.Response
 import okhttp3.internal.closeQuietly
@@ -17,8 +18,16 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.seconds
+
+/** The source answered, but not with an image */
+class NoImageException(
+    message: String,
+) : IOException(message)
 
 object ImageResponse {
+    private val EMPTY_IMAGE_RETRY_DELAYS = listOf(1.seconds, 3.seconds)
+
     private fun pathToInputStream(path: String): InputStream = FileInputStream(path).buffered()
 
     private val knownExtensions = ImageUtil.ImageType.entries.map { it.extension } + listOf("jpeg", "tmp")
@@ -41,6 +50,12 @@ object ImageResponse {
         }
         return null
     }
+
+    /** Finds a completely saved image, unlike [findFileNameStartingWith] this ignores empty and partial files */
+    fun findSavedImage(
+        directoryPath: String,
+        fileName: String,
+    ): String? = findFileNameStartingWith(directoryPath, fileName)?.takeIf { !it.endsWith(".tmp") && File(it).length() > 0 }
 
     fun getCachedImageResponse(
         cachedFile: String,
@@ -69,13 +84,22 @@ object ImageResponse {
     ): Pair<InputStream, String> {
         File(saveDir).mkdirs()
 
-        val cachedFile = findFileNameStartingWith(saveDir, fileName)
         val filePath = "$saveDir/$fileName"
 
-        // in case the cached file is a ".tmp" file something went wrong with the previous download, and it has to be downloaded again
-        val reusableCachedFile = cachedFile?.takeUnless { it.endsWith(".tmp") }
+        // in case the cached file is empty or a ".tmp" file something went wrong with the previous download, and it has to be downloaded again
+        val reusableCachedFile = findSavedImage(saveDir, fileName)
 
         if (reusableCachedFile == null) {
+            // the new image can have a different extension
+            findFileNameStartingWith(saveDir, fileName)?.takeUnless { it.endsWith(".tmp") }?.let { File(it).delete() }
+
+            EMPTY_IMAGE_RETRY_DELAYS.forEach { retryDelay ->
+                try {
+                    return fetchAndSaveImage(saveDir, fileName, fetcher)
+                } catch (_: NoImageException) {
+                    delay(retryDelay)
+                }
+            }
             return fetchAndSaveImage(saveDir, fileName, fetcher)
         }
 
@@ -134,6 +158,7 @@ object ImageResponse {
             }
 
             val newImage = response.body.bytes()
+            if (newImage.isEmpty()) throw NoImageException("The source sent an empty file instead of an image")
             val currentImage = File(cachedFile)
 
             if (currentImage.readBytes().contentEquals(newImage)) {
@@ -159,12 +184,17 @@ object ImageResponse {
         }
     }
 
-    /** Save image safely */
+    /**
+     * Save image safely
+     *
+     * @throws NoImageException if there is nothing to save or if it is a web page, e.g. an error page
+     */
     fun saveImage(
         filePath: String,
         image: InputStream,
         mimeType: String?,
     ): Pair<String, String> {
+        val isWebPage = mimeType?.startsWith("text/html", ignoreCase = true) == true
         val mimeType = mimeType?.takeIf { it.startsWith("image/") }?.lowercase()
         val tmpSavePath = "$filePath.tmp"
         val tmpSaveFile = File(tmpSavePath)
@@ -176,6 +206,11 @@ object ImageResponse {
                 ?: ImageUtil.ImageType.entries.find {
                     it.mime == mimeType
                 }
+        if (tmpSaveFile.length() == 0L || (isWebPage && imageType == null)) {
+            tmpSaveFile.delete()
+            throw NoImageException("The source sent ${if (isWebPage) "a web page" else "an empty file"} instead of an image")
+        }
+
         val extension =
             imageType?.extension ?: mimeType?.let {
                 MimeUtils.guessExtensionFromMimeType(it)

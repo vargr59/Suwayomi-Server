@@ -29,10 +29,12 @@ import java.io.File
 
 /** Creates the missing PDFs of chapters that are already downloaded, one after the other. */
 object ChapterPdfQueue {
+    /** @property incomplete PDFs without the pages for which the source has no image */
     data class Status(
         val total: Int = 0,
         val done: Int = 0,
         val failed: Int = 0,
+        val incomplete: Int = 0,
     )
 
     private val logger = KotlinLogging.logger {}
@@ -47,17 +49,24 @@ object ChapterPdfQueue {
     init {
         scope.launch {
             for ((mangaId, chapterId) in queue) {
-                val isSuccess =
+                val missingPages =
                     try {
-                        if (!File(getChapterPdfPath(mangaId, chapterId)).exists()) {
-                            ChapterPdfExporter.export(mangaId, chapterId)
+                        if (File(getChapterPdfPath(mangaId, chapterId)).exists()) {
+                            0
+                        } else {
+                            ChapterPdfExporter.export(mangaId, chapterId).missingPages
                         }
-                        true
                     } catch (e: Exception) {
                         logger.error(e) { "Failed to save chapter $chapterId of manga $mangaId as PDF" }
-                        false
+                        null
                     }
-                statusFlow.update { it.copy(done = it.done + 1, failed = it.failed + if (isSuccess) 0 else 1) }
+                statusFlow.update {
+                    it.copy(
+                        done = it.done + 1,
+                        failed = it.failed + if (missingPages == null) 1 else 0,
+                        incomplete = it.incomplete + if (missingPages != null && missingPages > 0) 1 else 0,
+                    )
+                }
             }
         }
     }

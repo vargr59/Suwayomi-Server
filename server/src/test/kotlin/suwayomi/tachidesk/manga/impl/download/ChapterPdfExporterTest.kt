@@ -7,25 +7,41 @@ package suwayomi.tachidesk.manga.impl.download
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import eu.kanade.tachiyomi.source.online.HttpSource
+import io.mockk.coEvery
+import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.apache.commons.compress.archivers.zip.ZipFile
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.rendering.PDFRenderer
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.insertAndGetId
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 import org.junit.jupiter.api.io.TempDir
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
+import suwayomi.tachidesk.manga.impl.Page
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
+import suwayomi.tachidesk.manga.impl.util.getChapterCachePath
+import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
+import suwayomi.tachidesk.manga.impl.util.getChapterPdfPath
 import suwayomi.tachidesk.manga.impl.util.lang.EMPTY
+import suwayomi.tachidesk.manga.impl.util.source.GetSource
+import suwayomi.tachidesk.manga.impl.util.storage.NoImageException
 import suwayomi.tachidesk.manga.impl.util.updateMangaDownloadDir
 import suwayomi.tachidesk.manga.model.table.ChapterTable
+import suwayomi.tachidesk.manga.model.table.PageTable
 import suwayomi.tachidesk.server.serverConfig
 import suwayomi.tachidesk.test.ApplicationTest
 import suwayomi.tachidesk.test.createLibraryManga
@@ -42,6 +58,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import eu.kanade.tachiyomi.source.model.Page as SourcePage
 
 class ChapterPdfExporterTest : ApplicationTest() {
     @TempDir
@@ -173,6 +190,98 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 pdfFolder.deleteRecursively()
             }
         }
+
+    @Test
+    fun fetchesPagesThatAreEmptyInTheDownloadFromTheSource() =
+        runTest {
+            val mangaId = createLibraryManga("PDF_EMPTY_PAGES_TEST")
+            val chapterId =
+                transaction {
+                    val chapterId =
+                        ChapterTable.insertAndGetId {
+                            it[url] = "1"
+                            it[name] = "Chapter 1"
+                            it[sourceOrder] = 1
+                            it[manga] = mangaId
+                            it[pageCount] = 4
+                            it[memo] = JsonObject.EMPTY
+                        }
+                    PageTable.batchInsert(0 until 4) {
+                        this[PageTable.index] = it
+                        this[PageTable.url] = "$it"
+                        this[PageTable.imageUrl] = "$it"
+                        this[PageTable.chapter] = chapterId
+                    }
+                    chapterId.value
+                }
+
+            val image = image(Color.RED, 100, 200, "jpg")
+            val fetchCounts = IntArray(4)
+            var isPage3Available = false
+            val source = mockk<HttpSource>()
+            coEvery { source.getImage(any()) } answers {
+                val index = firstArg<SourcePage>().index
+                fetchCounts[index]++
+                val isEmpty =
+                    when (index) {
+                        0 -> false
+                        1 -> fetchCounts[index] == 1
+                        2 -> !isPage3Available
+                        else -> true
+                    }
+                imageResponse(if (isEmpty) ByteArray(0) else image)
+            }
+            GetSource.registerSource(1L to source)
+
+            val isCbz = serverConfig.downloadAsCbz.value
+            val cbzFile = File(getChapterCbzPath(mangaId, chapterId))
+            val pdfFile = File(getChapterPdfPath(mangaId, chapterId))
+            try {
+                serverConfig.downloadAsCbz.value = true
+                serverConfig.downloadAsPdf.value = false
+                val item = DownloadQueueItem(chapterId, 1, mangaId, 0L, pageCount = 4)
+                assertTrue(ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> })
+                transaction { ChapterTable.update({ ChapterTable.id eq chapterId }) { it[isDownloaded] = true } }
+
+                ZipFile.builder().setFile(cbzFile).get().use { zipFile ->
+                    val sizes =
+                        zipFile.entries
+                            .toList()
+                            .filter { it.name != "ComicInfo.xml" }
+                            .associate { it.name to it.size.toInt() }
+                    assertEquals(mapOf("001.jpg" to image.size, "002.jpg" to image.size, "003.jpg" to 0, "004.jpg" to 0), sizes)
+                }
+
+                isPage3Available = true
+                assertContentEquals(image, Page.getPageImage(mangaId, chapterId, index = 2).first.use { it.readBytes() })
+                assertFailsWith<NoImageException> { Page.getPageImage(mangaId, chapterId, index = 3) }
+
+                ChapterPdfQueue.add(listOf(chapterId))
+                withContext(Dispatchers.Default) {
+                    withTimeout(30.seconds) { ChapterPdfQueue.status.first { it.done == it.total } }
+                }
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, incomplete = 1), ChapterPdfQueue.status.value)
+                Loader.loadPDF(pdfFile).use { assertEquals(595f * 6, it.getPage(0).mediaBox.height) }
+            } finally {
+                GetSource.unregisterSource(1L)
+                serverConfig.downloadAsCbz.value = isCbz
+                serverConfig.downloadAsPdf.value = true
+                cbzFile.parentFile.deleteRecursively()
+                pdfFile.parentFile.deleteRecursively()
+                File(getChapterCachePath(mangaId, chapterId)).deleteRecursively()
+            }
+        }
+
+    private fun imageResponse(body: ByteArray): Response =
+        Response
+            .Builder()
+            .request(Request.Builder().url("https://example.com").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .header("Content-Type", "image/jpeg")
+            .body(body.toResponseBody())
+            .build()
 
     private fun image(
         color: Color,
