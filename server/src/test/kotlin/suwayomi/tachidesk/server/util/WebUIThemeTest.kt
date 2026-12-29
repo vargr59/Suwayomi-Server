@@ -37,7 +37,22 @@ class WebUIThemeTest : ApplicationTest() {
         assertEquals("Modern", meta[WebUITheme.APP_THEME_KEY])
         assertEquals("4", meta[WebUITheme.READING_MODE_KEY])
         assertEquals("dark", meta[WebUITheme.THEME_MODE_KEY])
+        assertEquals("0", meta[WebUITheme.PAGE_SCALE_MODE_KEY])
         assertEquals(setOf("Modern"), themeIds(meta))
+    }
+
+    @Test
+    fun updateOnlySelectsNewSettings() {
+        val meta =
+            install(
+                WebUITheme.INSTALLED_VERSION_KEY to "2",
+                WebUITheme.APP_THEME_KEY to "default",
+                WebUITheme.READING_MODE_KEY to "0",
+            )
+
+        assertEquals("default", meta[WebUITheme.APP_THEME_KEY])
+        assertEquals("0", meta[WebUITheme.READING_MODE_KEY])
+        assertEquals("0", meta[WebUITheme.PAGE_SCALE_MODE_KEY])
     }
 
     @Test

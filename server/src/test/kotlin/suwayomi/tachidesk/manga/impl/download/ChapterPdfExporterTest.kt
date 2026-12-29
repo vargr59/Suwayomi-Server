@@ -7,7 +7,11 @@ package suwayomi.tachidesk.manga.impl.download
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.rendering.PDFRenderer
@@ -37,6 +41,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class ChapterPdfExporterTest : ApplicationTest() {
     @TempDir
@@ -137,11 +142,33 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertTrue(pdf.exists())
 
                 pdf.delete()
+                assertEquals(1, ChapterPdfQueue.add(listOf(chapterId, -1)).total)
+                withContext(Dispatchers.Default) {
+                    withTimeout(10.seconds) { ChapterPdfQueue.status.first { it.done == it.total } }
+                }
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), ChapterPdfQueue.status.value)
+                assertTrue(pdf.exists())
+
+                serverConfig.pdfDownloadsPath.value = dir.path
+                val otherFile = File(dir, "PDF_EXPORT_TEST/other.cbz")
+                otherFile.parentFile.mkdirs()
+                otherFile.createNewFile()
+                ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
+                assertTrue(File(dir, "PDF_EXPORT_TEST/Chapter 1.pdf").exists())
+                assertTrue(updateMangaDownloadDir(mangaId, "PDF_EXPORT_TEST", sourceName, "PDF_RENAMED_TEST"))
+                assertTrue(File(dir, "PDF_RENAMED_TEST/Chapter 1.pdf").exists())
+                assertContentEquals(arrayOf("other.cbz"), otherFile.parentFile.list())
+                assertTrue(updateMangaDownloadDir(mangaId, "PDF_RENAMED_TEST", sourceName, "PDF_EXPORT_TEST"))
+                assertFalse(File(dir, "PDF_RENAMED_TEST").exists())
+                serverConfig.pdfDownloadsPath.value = ""
+
+                pdf.delete()
                 serverConfig.downloadAsPdf.value = false
                 ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
                 assertFalse(pdf.exists())
             } finally {
                 serverConfig.downloadAsPdf.value = true
+                serverConfig.pdfDownloadsPath.value = ""
                 chapterFolder.parentFile.deleteRecursively()
                 pdfFolder.deleteRecursively()
             }

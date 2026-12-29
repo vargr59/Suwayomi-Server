@@ -7,8 +7,9 @@
  */
 
 /*
- * Adds two PDF entries to the official WebUI:
- * - "Save as PDF" in the menu of a chapter
+ * Adds PDF entries to the official WebUI:
+ * - "Save as PDF" in the menu of a chapter, saves the PDF on this device
+ * - "Create PDFs of selected" in the menu of selected chapters, creates the missing PDFs on the server
  * - a switch below "Save as CBZ archive" in the download settings
  * If the WebUI changes and an entry finds no place anymore, it is missing and everything else keeps working.
  */
@@ -16,6 +17,10 @@
     const TEXTS = {
         en: {
             save: 'Save as PDF',
+            saveSelected: 'Create PDFs of selected',
+            creating: (done, total) => `Creating PDFs on the server: ${done} / ${total}`,
+            created: (count) => `${count} PDFs are ready`,
+            createFailed: (count) => `${count} failed`,
             setting: 'Save downloaded chapters as PDF',
             preparing: 'Preparing the PDF…',
             done: 'PDF saved',
@@ -24,6 +29,10 @@
         },
         fr: {
             save: 'Enregistrer en PDF',
+            saveSelected: 'Créer les PDF de la sélection',
+            creating: (done, total) => `Création des PDF sur le serveur : ${done} / ${total}`,
+            created: (count) => `${count} PDF prêts`,
+            createFailed: (count) => `${count} en échec`,
             setting: 'Enregistrer les chapitres téléchargés en PDF',
             preparing: 'Préparation du PDF…',
             done: 'PDF enregistré',
@@ -125,6 +134,53 @@
         }
     };
 
+    let isWatching = false;
+    const watchPdfCreation = async (initialStatus) => {
+        if (isWatching) {
+            return;
+        }
+
+        isWatching = true;
+        try {
+            let status = initialStatus;
+            while (status.done < status.total) {
+                showToast(texts.creating(status.done, status.total));
+                await new Promise((resolve) => {
+                    setTimeout(resolve, 1000);
+                });
+                status = await (await request('v1/chapter/pdf')).json();
+            }
+            const created = texts.created(status.done - status.failed);
+            showToast(status.failed ? `${created}, ${texts.createFailed(status.failed)}` : created, 6000);
+        } finally {
+            isWatching = false;
+        }
+    };
+
+    const createPdfs = async (chapters) => {
+        try {
+            const response = await request('v1/chapter/pdf', {
+                method: 'POST',
+                body: new URLSearchParams({ chapterIds: chapters.map(({ id }) => id).join(',') }),
+            });
+            await watchPdfCreation(await response.json());
+        } catch (e) {
+            showToast(`${texts.failed} (${e.message})`, 6000);
+        }
+    };
+
+    // Only the visible chapters are on the page, the whole selection is only known to the React component of the menu
+    const getSelectedChapters = (element) => {
+        const fiberKey = Object.keys(element).find((key) => key.startsWith('__reactFiber$'));
+        for (let fiber = element[fiberKey]; fiber; fiber = fiber.return) {
+            const selectedChapters = fiber.memoizedProps?.selectedChapters;
+            if (Array.isArray(selectedChapters)) {
+                return selectedChapters;
+            }
+        }
+        return [];
+    };
+
     // The menu does not know its chapter, it is the one that was pressed last
     let pressedChapter = null;
     const rememberChapter = ({ target }) => {
@@ -136,21 +192,36 @@
 
     const addMenuItem = (menu) => {
         const template = menu.querySelector('li[role="menuitem"]:last-of-type');
-        if (!pressedChapter || !template || menu.querySelector('[data-pdf]')) {
+        if (!template || menu.querySelector('[data-pdf]')) {
             return;
         }
 
         const chapter = pressedChapter;
+        const selectedChapters = chapter ? [] : getSelectedChapters(template);
+        if (!chapter && !selectedChapters.length) {
+            return;
+        }
+
+        const downloadedChapters = selectedChapters.filter(({ isDownloaded }) => isDownloaded);
+        const selectedCount = downloadedChapters.length ? ` (${downloadedChapters.length})` : '';
+        const isDisabled = !chapter && !downloadedChapters.length;
         const item = template.cloneNode(true);
         item.dataset.pdf = '';
         item.tabIndex = -1;
-        item.classList.remove('Mui-disabled', 'Mui-focusVisible');
-        item.removeAttribute('aria-disabled');
+        item.classList.remove('Mui-focusVisible');
+        item.classList.toggle('Mui-disabled', isDisabled);
+        item.setAttribute('aria-disabled', isDisabled);
         item.querySelector('svg').innerHTML = `<path d="${PDF_ICON}"></path>`;
-        item.querySelector('.MuiListItemText-root .MuiTypography-root').textContent = texts.save;
+        item.querySelector('.MuiListItemText-root .MuiTypography-root').textContent = chapter
+            ? texts.save
+            : `${texts.saveSelected}${selectedCount}`;
         item.addEventListener('click', () => {
             menu.closest('.MuiModal-root')?.querySelector('.MuiBackdrop-root')?.click();
-            savePdf(chapter);
+            if (chapter) {
+                savePdf(chapter);
+            } else {
+                createPdfs(downloadedChapters);
+            }
         });
         menu.append(item);
     };

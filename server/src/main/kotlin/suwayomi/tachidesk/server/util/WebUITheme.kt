@@ -17,7 +17,7 @@ import suwayomi.tachidesk.global.impl.GlobalMeta
 
 /**
  * Restyles the official WebUI without changing it: adds a theme to the custom themes of the WebUI, as if it had been
- * created in its appearance settings, and selects it once, together with the dark mode and continuous vertical reading.
+ * created in its appearance settings, and selects it once, together with the dark mode, continuous vertical reading and pages that fit the width.
  * Everything stays changeable in the WebUI.
  */
 object WebUITheme {
@@ -28,15 +28,31 @@ object WebUITheme {
     const val APP_THEME_KEY = "webUI_appTheme"
     const val READING_MODE_KEY = "webUI_readingMode"
     const val THEME_MODE_KEY = "webUI_themeMode"
+    const val PAGE_SCALE_MODE_KEY = "webUI_pageScaleMode"
 
     /** Version of the theme that was installed last */
     const val INSTALLED_VERSION_KEY = "modernTheme_version"
 
-    /** Increase to install and select the theme again on existing installations */
-    private const val VERSION = "2"
+    /** Increase to install the theme again on existing installations */
+    private const val VERSION = 3
 
     /** "ReadingMode.WEBTOON" of the WebUI: continuous vertical scrolling without gaps */
     private const val CONTINUOUS_READING_MODE = "4"
+
+    /** "ReaderPageScaleMode.WIDTH" of the WebUI: pages that are wider than the screen are not cut off */
+    private const val FIT_WIDTH_PAGE_SCALE_MODE = "0"
+
+    /** Settings by the version that selects them, so that an update does not reset the ones of earlier versions */
+    private val SELECTIONS =
+        mapOf(
+            2 to
+                mapOf(
+                    APP_THEME_KEY to THEME_ID,
+                    THEME_MODE_KEY to "dark",
+                    READING_MODE_KEY to CONTINUOUS_READING_MODE,
+                ),
+            3 to mapOf(PAGE_SCALE_MODE_KEY to FIT_WIDTH_PAGE_SCALE_MODE),
+        )
 
     /** The WebUI splits longer values into "<key>_<index>" and "<key>_length" */
     private const val MAX_VALUE_LENGTH = 4000
@@ -46,17 +62,18 @@ object WebUITheme {
     fun install(userId: Int = DEFAULT_USER_ID) {
         try {
             val meta = GlobalMeta.getMetaMap(userId)
-            if (meta[INSTALLED_VERSION_KEY] == VERSION) {
+            val installedVersion = meta[INSTALLED_VERSION_KEY]?.toInt() ?: 0
+            if (installedVersion >= VERSION) {
                 return
             }
 
-            val newMeta = customThemesMeta(meta) + (INSTALLED_VERSION_KEY to VERSION)
+            val newMeta = customThemesMeta(meta) + (INSTALLED_VERSION_KEY to VERSION.toString())
             val selection =
-                mapOf(
-                    APP_THEME_KEY to THEME_ID,
-                    THEME_MODE_KEY to "dark",
-                    READING_MODE_KEY to CONTINUOUS_READING_MODE,
-                )
+                SELECTIONS
+                    .filterKeys { it > installedVersion }
+                    .values
+                    .flatMap { it.toList() }
+                    .toMap()
 
             GlobalMeta.modifyMetas(userId, newMeta + selection)
         } catch (e: Exception) {
