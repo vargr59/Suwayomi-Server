@@ -20,6 +20,7 @@ import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.server.ApplicationDirs
 import uy.kohesive.injekt.injectLazy
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.nio.file.NoSuchFileException
 import java.util.zip.Deflater
@@ -45,12 +46,18 @@ class ArchiveProvider(
         }
     }
 
-    override suspend fun getImageInputStream(image: FileType.ZipFile): InputStream =
-        ZipFile
-            .builder()
-            .setFile(getChapterCbzPath(mangaId, chapterId))
-            .get()
-            .getInputStream(image.entry)
+    override suspend fun getImageInputStream(image: FileType.ZipFile): InputStream {
+        val zipFile = ZipFile.builder().setFile(getChapterCbzPath(mangaId, chapterId)).get()
+        return try {
+            // closing the stream of an entry does not close the archive
+            object : FilterInputStream(zipFile.getInputStream(image.entry)) {
+                override fun close() = zipFile.use { super.close() }
+            }
+        } catch (e: Throwable) {
+            zipFile.close()
+            throw e
+        }
+    }
 
     override suspend fun extractExistingDownload() {
         val outputFile = File(getChapterCbzPath(mangaId, chapterId))

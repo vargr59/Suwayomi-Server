@@ -53,6 +53,8 @@ class WebUIThemeTest : ApplicationTest() {
         assertEquals("default", meta[WebUITheme.APP_THEME_KEY])
         assertEquals("0", meta[WebUITheme.READING_MODE_KEY])
         assertEquals("0", meta[WebUITheme.PAGE_SCALE_MODE_KEY])
+        assertEquals("false", meta[WebUITheme.TAP_ZONE_PREVIEW_KEY])
+        assertEquals("false", meta[WebUITheme.READING_MODE_PREVIEW_KEY])
     }
 
     @Test
