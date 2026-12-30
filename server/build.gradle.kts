@@ -185,6 +185,11 @@ tasks {
         destinationDirectory.set(File("$rootDir/server/build"))
         duplicatesStrategy = DuplicatesStrategy.INCLUDE
         mergeServiceFiles("META-INF/services")
+        // The resources of the Android system (wallpapers, icons, layouts, ...) come with the stub library, only its
+        // classes are used. Only its subfolders: "res/Hex.class" is code of another library.
+        exclude("resources.arsc", "res/*/*")
+        // Fonts that Typeface doesn't load
+        exclude("font/**/NotoColorEmoji-*.ttf", "font/**/*-Italic-*.ttf")
         dependencies {
             // The deprecated GraalVM js-community POM chain declares `<type>pom</type>`
             // dependencies, which puts literal .pom artifacts on the resolved classpath.
