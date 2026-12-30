@@ -27,7 +27,9 @@ import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.rendering.PDFRenderer
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.batchInsert
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insertAndGetId
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 import org.junit.jupiter.api.io.TempDir
@@ -58,6 +60,8 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import eu.kanade.tachiyomi.source.model.Page as SourcePage
@@ -217,7 +221,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
                     chapterId.value
                 }
 
-            val image = image(Color.RED, 100, 200, "jpg")
+            var image = image(Color.RED, 100, 200, "jpg")
             val fetchCounts = IntArray(4)
             var isPage3Available = false
             var isPage4Available = false
@@ -248,26 +252,34 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertTrue(ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> })
                 transaction { ChapterTable.update({ ChapterTable.id eq chapterId }) { it[isDownloaded] = true } }
 
-                ZipFile.builder().setFile(cbzFile).get().use { zipFile ->
-                    val sizes =
+                fun getCbzSizes(): Map<String, Int> =
+                    ZipFile.builder().setFile(cbzFile).get().use { zipFile ->
                         zipFile.entries
                             .toList()
                             .filter { it.name != "ComicInfo.xml" }
                             .associate { it.name to it.size.toInt() }
-                    assertEquals(mapOf("001.jpg" to image.size, "002.jpg" to image.size, "003.jpg" to 0, "004.jpg" to 0), sizes)
-                }
+                    }
+                assertEquals(mapOf("001.jpg" to image.size, "002.jpg" to image.size, "003.jpg" to 0, "004.jpg" to 0), getCbzSizes())
 
                 isPage3Available = true
                 assertContentEquals(image, Page.getPageImage(mangaId, chapterId, index = 2).first.use { it.readBytes() })
                 assertFailsWith<NoImageException> { Page.getPageImage(mangaId, chapterId, index = 3) }
 
-                suspend fun createPdf(): ChapterPdfQueue.Status {
-                    ChapterPdfQueue.add(listOf(chapterId))
+                suspend fun waitForQueue(): ChapterPdfQueue.Status =
                     withContext(Dispatchers.Default) {
                         withTimeout(30.seconds) { ChapterPdfQueue.status.first { it.done == it.total } }
                     }
-                    return ChapterPdfQueue.status.value
+
+                suspend fun createPdf(): ChapterPdfQueue.Status {
+                    ChapterPdfQueue.add(listOf(chapterId))
+                    return waitForQueue()
                 }
+
+                suspend fun checkManga(): ChapterPdfQueue.Status {
+                    ChapterPdfQueue.addManga(mangaId)
+                    return waitForQueue()
+                }
+                val failedStatus = ChapterPdfQueue.Status(total = 1, done = 1, failed = 1, failedChapters = listOf("Chapter 1"))
 
                 // PDFs of other programs are kept
                 PDDocument().use {
@@ -280,7 +292,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
 
                 // a previous version could save a PDF without the missing page
                 ChapterPdfExporter.write(List(3) { { image } }, pdfFile)
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 1), createPdf())
+                assertEquals(failedStatus, createPdf())
                 assertContentEquals(emptyArray(), pdfFile.parentFile.list())
 
                 ChapterPdfExporter.write(List(3) { { image } }, pdfFile)
@@ -293,6 +305,52 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), createPdf())
                 assertEquals(lastModified, pdfFile.lastModified())
                 assertEquals(fetchCount, fetchCounts.sum())
+
+                // the check of the manga replaces the empty files of the download with the pages that are available
+                fun getKoreaderHash() =
+                    transaction { ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first()[ChapterTable.koreaderHash] }
+                val oldHash = getKoreaderHash()
+                pdfFile.delete()
+                cacheFolder.deleteRecursively()
+                isPage4Available = false
+                assertEquals(failedStatus, checkManga())
+                assertEquals(
+                    mapOf("001.jpg" to image.size, "002.jpg" to image.size, "003.jpg" to image.size, "004.jpg" to 0),
+                    getCbzSizes(),
+                )
+                assertNotEquals(oldHash, getKoreaderHash())
+
+                image = image(Color.BLUE, 100, 200, "png")
+                isPage4Available = true
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, repaired = 1), checkManga())
+                assertEquals(image.size, getCbzSizes()["004.png"])
+                assertEquals(4, getCbzSizes().size)
+                ZipFile
+                    .builder()
+                    .setFile(cbzFile)
+                    .get()
+                    .use { assertNotNull(it.getEntry("ComicInfo.xml")) }
+                assertContentEquals(arrayOf(cbzFile.name), cbzFile.parentFile.list())
+                assertFalse(pdfFile.exists())
+
+                serverConfig.downloadAsPdf.value = true
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1), checkManga())
+                assertTrue(pdfFile.exists())
+
+                // downloads that are folders
+                cbzFile.delete()
+                cacheFolder.deleteRecursively()
+                serverConfig.downloadAsCbz.value = false
+                // the database can miss the page list
+                transaction { PageTable.deleteWhere { PageTable.chapter eq chapterId } }
+                coEvery { source.getPageList(any()) } returns List(4) { SourcePage(it, "$it", "$it") }
+                val chapterFolder = File(getChapterDownloadPath(mangaId, chapterId)).apply { mkdirs() }
+                listOf("001.png", "002.png", "003.jpg", "004.png").forEach {
+                    File(chapterFolder, it).writeBytes(if (it == "003.jpg") ByteArray(0) else image)
+                }
+                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, repaired = 1), checkManga())
+                assertEquals(listOf("001.png", "002.png", "003.png", "004.png"), chapterFolder.list()?.sorted())
+                assertContentEquals(image, File(chapterFolder, "003.png").readBytes())
             } finally {
                 GetSource.unregisterSource(1L)
                 serverConfig.downloadAsCbz.value = isCbz

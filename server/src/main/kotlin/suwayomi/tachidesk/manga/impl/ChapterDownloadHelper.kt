@@ -46,6 +46,12 @@ object ChapterDownloadHelper {
         chapterId: Int,
     ): Boolean = provider(mangaId, chapterId).delete()
 
+    /** @see ChaptersFilesProvider.repair */
+    suspend fun repair(
+        mangaId: Int,
+        chapterId: Int,
+    ): Int = provider(mangaId, chapterId).repair()
+
     /**
      * This function should never be called without calling [getChapterDownloadReady] beforehand.
      */

@@ -2,6 +2,7 @@ package suwayomi.tachidesk.manga.impl.download.fileProvider
 
 import eu.kanade.tachiyomi.source.local.metadata.COMIC_INFO_FILE
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -17,6 +18,7 @@ import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.manga.impl.Page
 import suwayomi.tachidesk.manga.impl.chapter.getChapterDownloadReady
+import suwayomi.tachidesk.manga.impl.chapter.restoreChapterPageList
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
 import suwayomi.tachidesk.manga.impl.util.KoreaderHelper
 import suwayomi.tachidesk.manga.impl.util.createComicInfoFile
@@ -24,6 +26,7 @@ import suwayomi.tachidesk.manga.impl.util.getChapterCachePath
 import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
 import suwayomi.tachidesk.manga.impl.util.storage.ImageResponse
+import suwayomi.tachidesk.manga.impl.util.storage.ImageUtil
 import suwayomi.tachidesk.manga.impl.util.storage.NoImageException
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
@@ -59,6 +62,17 @@ sealed class FileType {
 
             is ZipFile -> {
                 this.entry.name.substringAfterLast(".")
+            }
+        }
+
+    fun getSize(): Long =
+        when (this) {
+            is RegularFile -> {
+                this.file.length()
+            }
+
+            is ZipFile -> {
+                this.entry.size
             }
         }
 }
@@ -203,22 +217,68 @@ abstract class ChaptersFilesProvider<Type : FileType>(
         handleSuccessfulDownload()
 
         // Calculate and save Koreader hash for CBZ files
-        val chapterFile = File(getChapterCbzPath(mangaId, chapterId))
-        if (chapterFile.exists()) {
-            val koreaderHash = KoreaderHelper.hashContents(chapterFile.inputStream())
-            if (koreaderHash != null) {
-                transaction {
-                    ChapterTable.update({ ChapterTable.id eq chapterId }) {
-                        it[ChapterTable.koreaderHash] = koreaderHash
-                    }
-                }
-            }
+        val koreaderHash = getCbzKoreaderHash()
+        if (koreaderHash != null) {
+            saveKoreaderHash(koreaderHash)
         }
 
         File(cacheChapterDir).deleteRecursively()
 
         return true
     }
+
+    private suspend fun getCbzKoreaderHash(): String? =
+        File(getChapterCbzPath(mangaId, chapterId)).takeIf { it.exists() }?.let { KoreaderHelper.hashContents(it.inputStream()) }
+
+    private fun saveKoreaderHash(koreaderHash: String?) {
+        transaction {
+            ChapterTable.update({ ChapterTable.id eq chapterId }) {
+                it[ChapterTable.koreaderHash] = koreaderHash
+            }
+        }
+    }
+
+    /**
+     * Replaces the empty files of the download, for which the source did not send an image, with the images of the source.
+     *
+     * @return the number of replaced files
+     * @throws IOException if the source still has no image for a page, the other pages are replaced nevertheless
+     */
+    suspend fun repair(): Int {
+        val images = getImageFiles().filter { it.getName() != COMIC_INFO_FILE }.sortedBy { it.getName() }
+        if (images.none { it.getSize() == 0L }) return 0
+        restoreChapterPageList(mangaId, chapterId, images.size)
+
+        var error: Exception? = null
+        val missingPages = mutableListOf<Int>()
+        val newImages = mutableMapOf<String, Pair<String, ByteArray>>()
+        images.forEachIndexed { index, image ->
+            if (image.getSize() != 0L) return@forEachIndexed
+            try {
+                val bytes = Page.getPageImage(mangaId, chapterId, index = index).first.use { it.readBytes() }
+                val extension =
+                    ImageUtil.findImageType(bytes.inputStream())?.extension ?: throw NoImageException("The source did not send an image")
+                newImages[image.getName()] = "${image.getName().substringBeforeLast(".")}.$extension" to bytes
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e
+                missingPages += index + 1
+            }
+        }
+
+        if (newImages.isNotEmpty()) {
+            replaceImages(newImages)
+            saveKoreaderHash(getCbzKoreaderHash())
+        }
+        if (missingPages.isNotEmpty()) {
+            throw IOException("Pages $missingPages of ${images.size} are missing: ${error?.message}", error)
+        }
+        return newImages.size
+    }
+
+    /** @param newImages the name and content of the new files by the name of the file they replace */
+    protected abstract suspend fun replaceImages(newImages: Map<String, Pair<String, ByteArray>>)
 
     /**
      * This function should never be called without calling [getChapterDownloadReady] beforehand.

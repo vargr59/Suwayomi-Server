@@ -21,6 +21,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream
 import org.apache.pdfbox.pdmodel.common.PDRectangle
 import org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject
+import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.impl.Page
 import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
@@ -57,6 +58,27 @@ object ChapterPdfExporter {
         chapterId: Int,
     ): File = save(mangaId, chapterId, keepExisting = false)
 
+    /** Deletes the PDF if a previous version saved it without all pages. */
+    suspend fun deletePartial(
+        mangaId: Int,
+        chapterId: Int,
+    ) {
+        withIOContext {
+            val pdfFile = File(getChapterPdfPath(mangaId, chapterId))
+            if (pdfFile.exists()) deletePartial(pdfFile, ChapterDownloadHelper.getImageCount(mangaId, chapterId))
+        }
+    }
+
+    private fun deletePartial(
+        pdfFile: File,
+        pageCount: Int,
+    ) {
+        if (isPartial(pdfFile, pageCount)) {
+            logger.warn { "deleting $pdfFile, it does not have all $pageCount pages" }
+            pdfFile.delete()
+        }
+    }
+
     private suspend fun save(
         mangaId: Int,
         chapterId: Int,
@@ -73,12 +95,8 @@ object ChapterPdfExporter {
 
             suspend fun save(pages: List<suspend () -> ByteArray>) {
                 if (pdfFile.exists()) {
-                    if (isPartial(pdfFile, pages.size)) {
-                        logger.warn { "deleting $pdfFile, it does not have all ${pages.size} pages" }
-                        pdfFile.delete()
-                    } else if (keepExisting) {
-                        return
-                    }
+                    deletePartial(pdfFile, pages.size)
+                    if (keepExisting && pdfFile.exists()) return
                 }
                 write(pages, pdfFile)
                 logger.debug { "saved $pdfFile" }
