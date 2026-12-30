@@ -241,10 +241,11 @@ abstract class ChaptersFilesProvider<Type : FileType>(
     /**
      * Replaces the empty files of the download, for which the source did not send an image, with the images of the source.
      *
+     * @param onPage gets the number of a missing page before it is fetched, and the number of pages
      * @return the number of replaced files
      * @throws IOException if the source still has no image for a page, the other pages are replaced nevertheless
      */
-    suspend fun repair(): Int {
+    suspend fun repair(onPage: (page: Int, pageCount: Int) -> Unit): Int {
         val images = getImageFiles().filter { it.getName() != COMIC_INFO_FILE }.sortedBy { it.getName() }
         if (images.none { it.getSize() == 0L }) return 0
         restoreChapterPageList(mangaId, chapterId, images.size)
@@ -254,6 +255,7 @@ abstract class ChaptersFilesProvider<Type : FileType>(
         val newImages = mutableMapOf<String, Pair<String, ByteArray>>()
         images.forEachIndexed { index, image ->
             if (image.getSize() != 0L) return@forEachIndexed
+            onPage(index + 1, images.size)
             try {
                 val bytes = Page.getPageImage(mangaId, chapterId, index = index).first.use { it.readBytes() }
                 val extension =

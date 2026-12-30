@@ -7,6 +7,7 @@ package suwayomi.tachidesk.manga.controller
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import io.javalin.http.Context
 import io.javalin.http.HandlerType
 import io.javalin.http.HttpStatus
 import kotlinx.serialization.json.Json
@@ -14,7 +15,7 @@ import suwayomi.tachidesk.manga.impl.Chapter
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.impl.Manga
 import suwayomi.tachidesk.manga.impl.Page
-import suwayomi.tachidesk.manga.impl.download.ChapterPdfQueue
+import suwayomi.tachidesk.manga.impl.download.ChapterCheckQueue
 import suwayomi.tachidesk.manga.impl.sync.KoreaderSyncService
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.future
@@ -214,51 +215,111 @@ object MangaController {
                 }
             },
             behaviorOf = { ctx, chapterIds ->
-                val user = ctx.getAttribute(Attribute.TachideskUser)
-                user.requireUser()
-                user.requirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
-                ctx.json(ChapterPdfQueue.add(chapterIds.split(",").mapNotNull { it.trim().toIntOrNull() }))
+                ctx.requireDownloadPermission()
+                ctx.json(ChapterCheckQueue.addPdfs(chapterIds.toIds()))
             },
             withResults = {
-                json<ChapterPdfQueue.Status>(HttpStatus.OK)
+                json<Array<ChapterCheckQueue.Job>>(HttpStatus.OK)
             },
         )
 
-    val checkDownloads =
+    val checkMangas =
         handler(
-            pathParam<Int>("mangaId"),
+            formParam<String>("mangaIds"),
             documentWith = {
                 withOperation {
-                    summary("Check the downloaded chapters of a manga")
+                    summary("Check the downloaded chapters of mangas")
                     description(
-                        "Fetches the missing pages of all downloaded chapters and creates missing PDFs, if these are enabled, in the background.",
+                        "Fetches the missing pages of all downloaded chapters of the specified, comma separated mangas and creates " +
+                            "missing PDFs, if these are enabled, in the background.",
                     )
                 }
             },
-            behaviorOf = { ctx, mangaId ->
-                val user = ctx.getAttribute(Attribute.TachideskUser)
-                user.requireUser()
-                user.requirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
-                ctx.json(ChapterPdfQueue.addManga(mangaId))
+            behaviorOf = { ctx, mangaIds ->
+                ctx.requireDownloadPermission()
+                ctx.json(ChapterCheckQueue.addMangas(mangaIds.toIds()))
             },
             withResults = {
-                json<ChapterPdfQueue.Status>(HttpStatus.OK)
+                json<Array<ChapterCheckQueue.Job>>(HttpStatus.OK)
             },
         )
 
-    val chapterPdfStatus =
+    val checkJobs =
         handler(
             documentWith = {
                 withOperation {
-                    summary("Get the progress of the PDF creation and the check of downloaded chapters")
+                    summary("Get the waiting, running and finished checks and PDF creations")
                 }
             },
             behaviorOf = { ctx ->
                 ctx.getAttribute(Attribute.TachideskUser).requireUser()
-                ctx.json(ChapterPdfQueue.status.value)
+                ctx.json(ChapterCheckQueue.state)
             },
             withResults = {
-                json<ChapterPdfQueue.Status>(HttpStatus.OK)
+                json<ChapterCheckQueue.State>(HttpStatus.OK)
             },
         )
+
+    val removeCheckJob =
+        handler(
+            pathParam<Int>("jobId"),
+            documentWith = {
+                withOperation {
+                    summary("Remove a check or PDF creation")
+                    description("A chapter that is already being checked gets finished.")
+                }
+            },
+            behaviorOf = { ctx, jobId ->
+                ctx.requireDownloadPermission()
+                ChapterCheckQueue.remove(jobId)
+                ctx.json(ChapterCheckQueue.state)
+            },
+            withResults = {
+                json<ChapterCheckQueue.State>(HttpStatus.OK)
+            },
+        )
+
+    val pauseChecks =
+        handler(
+            documentWith = {
+                withOperation {
+                    summary("Pause the checks and PDF creations")
+                    description("A chapter that is already being checked gets finished.")
+                }
+            },
+            behaviorOf = { ctx ->
+                ctx.requireDownloadPermission()
+                ChapterCheckQueue.pause()
+                ctx.json(ChapterCheckQueue.state)
+            },
+            withResults = {
+                json<ChapterCheckQueue.State>(HttpStatus.OK)
+            },
+        )
+
+    val resumeChecks =
+        handler(
+            documentWith = {
+                withOperation {
+                    summary("Resume the checks and PDF creations")
+                    description("Goes on with the next chapter.")
+                }
+            },
+            behaviorOf = { ctx ->
+                ctx.requireDownloadPermission()
+                ChapterCheckQueue.resume()
+                ctx.json(ChapterCheckQueue.state)
+            },
+            withResults = {
+                json<ChapterCheckQueue.State>(HttpStatus.OK)
+            },
+        )
+
+    private fun Context.requireDownloadPermission() {
+        val user = getAttribute(Attribute.TachideskUser)
+        user.requireUser()
+        user.requirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
+    }
+
+    private fun String.toIds(): List<Int> = split(",").mapNotNull { it.trim().toIntOrNull() }
 }
