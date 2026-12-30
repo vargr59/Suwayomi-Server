@@ -165,11 +165,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertTrue(pdf.exists())
 
                 pdf.delete()
-                assertEquals(1, ChapterPdfQueue.add(listOf(chapterId, -1)).total)
-                withContext(Dispatchers.Default) {
-                    withTimeout(10.seconds) { ChapterPdfQueue.status.first { it.done == it.total } }
-                }
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), ChapterPdfQueue.status.value)
+                assertEquals(1, waitForJob(ChapterCheckQueue.addPdfs(listOf(chapterId, -1))).run { done - failed.size })
                 assertTrue(pdf.exists())
 
                 serverConfig.pdfDownloadsPath.value = dir.path
@@ -265,21 +261,9 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertContentEquals(image, Page.getPageImage(mangaId, chapterId, index = 2).first.use { it.readBytes() })
                 assertFailsWith<NoImageException> { Page.getPageImage(mangaId, chapterId, index = 3) }
 
-                suspend fun waitForQueue(): ChapterPdfQueue.Status =
-                    withContext(Dispatchers.Default) {
-                        withTimeout(30.seconds) { ChapterPdfQueue.status.first { it.done == it.total } }
-                    }
+                suspend fun createPdf() = waitForJob(ChapterCheckQueue.addPdfs(listOf(chapterId)))
 
-                suspend fun createPdf(): ChapterPdfQueue.Status {
-                    ChapterPdfQueue.add(listOf(chapterId))
-                    return waitForQueue()
-                }
-
-                suspend fun checkManga(): ChapterPdfQueue.Status {
-                    ChapterPdfQueue.addManga(mangaId)
-                    return waitForQueue()
-                }
-                val failedStatus = ChapterPdfQueue.Status(total = 1, done = 1, failed = 1, failedChapters = listOf("Chapter 1"))
+                suspend fun checkManga() = waitForJob(ChapterCheckQueue.addMangas(listOf(mangaId)))
 
                 // PDFs of other programs are kept
                 PDDocument().use {
@@ -287,22 +271,22 @@ class ChapterPdfExporterTest : ApplicationTest() {
                     it.documentInformation.producer = "Other program"
                     it.save(pdfFile.apply { parentFile.mkdirs() })
                 }
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), createPdf())
+                assertEquals(0 to 0, createPdf().result())
                 assertTrue(pdfFile.exists())
 
                 // a previous version could save a PDF without the missing page
                 ChapterPdfExporter.write(List(3) { { image } }, pdfFile)
-                assertEquals(failedStatus, createPdf())
+                assertEquals(0 to 1, createPdf().result())
                 assertContentEquals(emptyArray(), pdfFile.parentFile.list())
 
                 ChapterPdfExporter.write(List(3) { { image } }, pdfFile)
                 isPage4Available = true
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), createPdf())
+                assertEquals(0 to 0, createPdf().result())
                 Loader.loadPDF(pdfFile).use { assertEquals(595f * 8, it.getPage(0).mediaBox.height) }
 
                 val lastModified = pdfFile.lastModified()
                 val fetchCount = fetchCounts.sum()
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, failed = 0), createPdf())
+                assertEquals(0 to 0, createPdf().result())
                 assertEquals(lastModified, pdfFile.lastModified())
                 assertEquals(fetchCount, fetchCounts.sum())
 
@@ -313,7 +297,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 pdfFile.delete()
                 cacheFolder.deleteRecursively()
                 isPage4Available = false
-                assertEquals(failedStatus, checkManga())
+                assertEquals(0 to 1, checkManga().result())
                 assertEquals(
                     mapOf("001.jpg" to image.size, "002.jpg" to image.size, "003.jpg" to image.size, "004.jpg" to 0),
                     getCbzSizes(),
@@ -322,7 +306,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
 
                 image = image(Color.BLUE, 100, 200, "png")
                 isPage4Available = true
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, repaired = 1), checkManga())
+                assertEquals(1 to 0, checkManga().result())
                 assertEquals(image.size, getCbzSizes()["004.png"])
                 assertEquals(4, getCbzSizes().size)
                 ZipFile
@@ -334,7 +318,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertFalse(pdfFile.exists())
 
                 serverConfig.downloadAsPdf.value = true
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1), checkManga())
+                assertEquals(0 to 0, checkManga().result())
                 assertTrue(pdfFile.exists())
 
                 // downloads that are folders
@@ -348,7 +332,7 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 listOf("001.png", "002.png", "003.jpg", "004.png").forEach {
                     File(chapterFolder, it).writeBytes(if (it == "003.jpg") ByteArray(0) else image)
                 }
-                assertEquals(ChapterPdfQueue.Status(total = 1, done = 1, repaired = 1), checkManga())
+                assertEquals(1 to 0, checkManga().result())
                 assertEquals(listOf("001.png", "002.png", "003.png", "004.png"), chapterFolder.list()?.sorted())
                 assertContentEquals(image, File(chapterFolder, "003.png").readBytes())
             } finally {
@@ -360,6 +344,15 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 cacheFolder.deleteRecursively()
             }
         }
+
+    private suspend fun waitForJob(jobs: List<ChapterCheckQueue.Job>): ChapterCheckQueue.Job {
+        val id = jobs.single().id
+        return withContext(Dispatchers.Default) {
+            withTimeout(30.seconds) { ChapterCheckQueue.jobs.first { it.first { job -> job.id == id }.run { done == total } } }
+        }.first { it.id == id }
+    }
+
+    private fun ChapterCheckQueue.Job.result() = repaired.size to failed.size
 
     private fun imageResponse(body: ByteArray): Response =
         Response

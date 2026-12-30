@@ -50,7 +50,8 @@ object ChapterDownloadHelper {
     suspend fun repair(
         mangaId: Int,
         chapterId: Int,
-    ): Int = provider(mangaId, chapterId).repair()
+        onPage: (page: Int, pageCount: Int) -> Unit = { _, _ -> },
+    ): Int = provider(mangaId, chapterId).repair(onPage)
 
     /**
      * This function should never be called without calling [getChapterDownloadReady] beforehand.

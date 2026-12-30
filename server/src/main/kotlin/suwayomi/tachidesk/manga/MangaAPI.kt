@@ -7,6 +7,7 @@ package suwayomi.tachidesk.manga
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import io.javalin.apibuilder.ApiBuilder.delete
 import io.javalin.apibuilder.ApiBuilder.get
 import io.javalin.apibuilder.ApiBuilder.head
 import io.javalin.apibuilder.ApiBuilder.path
@@ -26,14 +27,20 @@ object MangaAPI {
 
             get("{mangaId}/chapter/{chapterIndex}/page/{index}", MangaController.pageRetrieve)
             get("{mangaId}/chapter/{chapterIndex}/pdf", MangaController.downloadChapterPdf)
-            post("{mangaId}/check-downloads", MangaController.checkDownloads)
         }
 
         path("chapter") {
             get("{chapterId}/download", MangaController.downloadChapter)
             head("{chapterId}/download", MangaController.downloadChapter)
-            get("pdf", MangaController.chapterPdfStatus)
             post("pdf", MangaController.createChapterPdfs)
+        }
+
+        path("check") {
+            get(MangaController.checkJobs)
+            post(MangaController.checkMangas)
+            post("pause", MangaController.pauseChecks)
+            post("resume", MangaController.resumeChecks)
+            delete("{jobId}", MangaController.removeCheckJob)
         }
 
         path("track") {
