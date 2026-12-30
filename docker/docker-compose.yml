@@ -1,0 +1,55 @@
+# Suwayomi-Server, for Docker Compose and for Kubernetes (k3s) through Kompose.
+#
+# Docker:      docker compose up -d
+# Kubernetes:  kompose convert -o k8s/      then "kubectl apply -f k8s/", or commit the folder to the repository Flux reads
+#
+# Values come from the ".env" file next to this one, see ".env.example". Kompose writes them into the manifests in plain
+# text, passwords included: move AUTH_PASSWORD to a Secret before committing the manifests.
+name: suwayomi
+
+services:
+  suwayomi:
+    image: ghcr.io/vargr59/suwayomi-server:latest
+    restart: unless-stopped
+    user: "1000:1000"
+    ports:
+      - "4567:4567"
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+      # What is set here replaces the setting of the WebUI at each start, what is empty leaves it alone.
+      # NONE, SIMPLE_LOGIN or UI_LOGIN. Without a login, everyone who reaches the port has full access
+      AUTH_MODE: ${AUTH_MODE:-}
+      AUTH_USERNAME: ${AUTH_USERNAME:-}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:-}
+      # Stores to install extensions from, as a list: ["https://..."]
+      EXTENSION_STORES: ${EXTENSION_STORES:-}
+    volumes:
+      # database, settings, extensions, backups and downloads
+      - suwayomi-data:/home/suwayomi/.local/share/Tachidesk
+    healthcheck:
+      # any answer counts, with a login enabled it is a 401
+      test: ["CMD", "curl", "-s", "-o", "/dev/null", "--max-time", "5", "http://localhost:4567/api/v1/settings/about"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    # time to close the database, which can get corrupted otherwise
+    stop_grace_period: 60s
+    deploy:
+      # the database is a file, a second instance can't share it
+      replicas: 1
+      resources:
+        limits:
+          # Java takes up to a quarter of it, the rest is for Chromium, which only starts when an extension needs it
+          memory: 4G
+        reservations:
+          memory: 768M
+    labels:
+      kompose.security-context.fsgroup: "1000"
+      kompose.service.type: ClusterIP
+      kompose.image-pull-policy: Always
+
+volumes:
+  suwayomi-data:
+    labels:
+      kompose.volume.size: 50Gi

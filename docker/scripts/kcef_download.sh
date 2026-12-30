@@ -73,6 +73,12 @@ mkdir -p "$installdir"
 rmdir "$installdir" # we abuse -p to make sure all parent directories are created, then delete the actual target, since mv would move the libfolder inside otherwise
 mv "$libfolder" "$installdir"
 mv "$releasefile" "$installdir"
+# the archive is a whole Java runtime, but the server runs on the image's own: only keep what Chromium needs. The
+# libraries stay, libjcef.so links to some of them
+for unused in modules server ct.sym classlist jrt-fs.jar jfr jspawnhelper jexec jvm.cfg fonts security tzdb.dat \
+  psfont.properties.ja psfontj2d.properties; do
+  rm -rf "${installdir:?}/$unused"
+done
 chmod -R a+x "$installdir"
 touch "$installdir/install.lock"
 rm -rf /tmp/kcef
