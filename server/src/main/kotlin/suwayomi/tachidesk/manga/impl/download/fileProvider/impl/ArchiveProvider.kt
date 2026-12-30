@@ -22,7 +22,9 @@ import uy.kohesive.injekt.injectLazy
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.nio.file.Files
 import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
 import java.util.zip.Deflater
 
 private val applicationDirs: ApplicationDirs by injectLazy()
@@ -101,6 +103,33 @@ class ArchiveProvider(
 
         if (chapterCacheFolder.exists() && chapterCacheFolder.isDirectory) {
             chapterCacheFolder.deleteRecursively()
+        }
+    }
+
+    override suspend fun replaceImages(newImages: Map<String, Pair<String, ByteArray>>) {
+        val cbzFile = File(getChapterCbzPath(mangaId, chapterId))
+        withContext(Dispatchers.IO) {
+            // the download must not get lost if this gets interrupted
+            val tempFile = File.createTempFile(cbzFile.name, ".tmp", cbzFile.parentFile)
+            try {
+                ZipFile.builder().setFile(cbzFile).get().use { zipFile ->
+                    ZipArchiveOutputStream(tempFile.outputStream().buffered()).use { zipOut ->
+                        zipOut.setMethod(ZipArchiveOutputStream.DEFLATED)
+                        zipOut.setLevel(Deflater.DEFAULT_COMPRESSION)
+                        zipFile.entries.asSequence().filter { !it.isDirectory }.forEach { oldEntry ->
+                            val newImage = newImages[oldEntry.name]
+                            val entry = ZipArchiveEntry(newImage?.first ?: oldEntry.name)
+                            entry.time = 0L
+                            zipOut.putArchiveEntry(entry)
+                            (newImage?.second?.inputStream() ?: zipFile.getInputStream(oldEntry)).use { it.copyTo(zipOut) }
+                            zipOut.closeArchiveEntry()
+                        }
+                    }
+                }
+                Files.move(tempFile.toPath(), cbzFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                tempFile.delete()
+            }
         }
     }
 

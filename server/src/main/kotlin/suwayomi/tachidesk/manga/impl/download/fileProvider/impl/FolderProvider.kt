@@ -56,6 +56,15 @@ class FolderProvider(
         File(cacheChapterDir).copyRecursively(folder, true)
     }
 
+    override suspend fun replaceImages(newImages: Map<String, Pair<String, ByteArray>>) {
+        val chapterDir = File(getChapterDownloadPath(mangaId, chapterId))
+        newImages.forEach { (oldName, newImage) ->
+            val (newName, bytes) = newImage
+            File(chapterDir, newName).writeBytes(bytes)
+            if (newName != oldName) File(chapterDir, oldName).delete()
+        }
+    }
+
     override suspend fun delete(): Boolean {
         val chapterDirPath = getChapterDownloadPath(mangaId, chapterId)
         val chapterDir = File(chapterDirPath)

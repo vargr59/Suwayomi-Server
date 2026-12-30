@@ -31,6 +31,7 @@ import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.manga.model.table.PageTable
 import suwayomi.tachidesk.manga.model.table.toDataClass
+import java.io.IOException
 import kotlin.time.Duration.Companion.minutes
 
 /**
@@ -92,21 +93,7 @@ suspend fun refreshChapterPageList(
     val mutex = mutexByChapterId.get(chapterId) { Mutex() }
     return mutex.withLock {
         val chapterEntry = existingChapterEntry ?: transaction { ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first() }
-        val mangaEntry = transaction { MangaTable.selectAll().where { MangaTable.id eq mangaId }.first() }
-        val source = getSourceOrStub(mangaEntry[MangaTable.sourceReference])
-
-        val pageList =
-            source
-                .getPageList(
-                    SChapter.create().apply {
-                        url = chapterEntry[ChapterTable.url]
-                        name = chapterEntry[ChapterTable.name]
-                        scanlator = chapterEntry[ChapterTable.scanlator]
-                        chapter_number = chapterEntry[ChapterTable.chapter_number]
-                        date_upload = chapterEntry[ChapterTable.date_upload]
-                        memo = chapterEntry[ChapterTable.memo]
-                    },
-                ).mapIndexed { index, page -> Page(index, page.url, page.imageUrl, page.uri) }
+        val pageList = fetchPageList(mangaId, chapterEntry)
 
         transaction {
             ChapterTable.update({ ChapterTable.id eq chapterId }) {
@@ -116,13 +103,7 @@ suspend fun refreshChapterPageList(
                 it[isDownloaded] = false
             }
 
-            PageTable.deleteWhere { PageTable.chapter eq chapterId }
-            PageTable.batchInsert(pageList) { page ->
-                this[PageTable.index] = page.index
-                this[PageTable.url] = page.url
-                this[PageTable.imageUrl] = page.imageUrl
-                this[PageTable.chapter] = chapterId
-            }
+            replacePageList(chapterId, pageList)
 
             ChapterTable.update({ ChapterTable.id eq chapterId }) {
                 it[pageCount] = pageList.size
@@ -130,6 +111,64 @@ suspend fun refreshChapterPageList(
             clampLastPageReads(chapterId, pageList.size)
         }
         pageList.size
+    }
+}
+
+/**
+ * Fetches the page list of a downloaded chapter if the database does not have it, e.g. after a restore of a backup.
+ * The state of the download does not change.
+ *
+ * @throws IOException if the pages of the source are not the ones of the download
+ */
+suspend fun restoreChapterPageList(
+    mangaId: Int,
+    chapterId: Int,
+    downloadPageCount: Int,
+) {
+    val mutex = mutexByChapterId.get(chapterId) { Mutex() }
+    mutex.withLock {
+        val knownPageCount = transaction { PageTable.selectAll().where { PageTable.chapter eq chapterId }.count() }
+        if (knownPageCount == downloadPageCount.toLong()) return
+
+        val chapterEntry = transaction { ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first() }
+        val pageList = fetchPageList(mangaId, chapterEntry)
+        if (pageList.size != downloadPageCount) {
+            throw IOException("The download has $downloadPageCount pages but the source has ${pageList.size}")
+        }
+        transaction { replacePageList(chapterId, pageList) }
+    }
+}
+
+private suspend fun fetchPageList(
+    mangaId: Int,
+    chapterEntry: ResultRow,
+): List<Page> {
+    val mangaEntry = transaction { MangaTable.selectAll().where { MangaTable.id eq mangaId }.first() }
+    val source = getSourceOrStub(mangaEntry[MangaTable.sourceReference])
+
+    return source
+        .getPageList(
+            SChapter.create().apply {
+                url = chapterEntry[ChapterTable.url]
+                name = chapterEntry[ChapterTable.name]
+                scanlator = chapterEntry[ChapterTable.scanlator]
+                chapter_number = chapterEntry[ChapterTable.chapter_number]
+                date_upload = chapterEntry[ChapterTable.date_upload]
+                memo = chapterEntry[ChapterTable.memo]
+            },
+        ).mapIndexed { index, page -> Page(index, page.url, page.imageUrl, page.uri) }
+}
+
+private fun replacePageList(
+    chapterId: Int,
+    pageList: List<Page>,
+) {
+    PageTable.deleteWhere { PageTable.chapter eq chapterId }
+    PageTable.batchInsert(pageList) { page ->
+        this[PageTable.index] = page.index
+        this[PageTable.url] = page.url
+        this[PageTable.imageUrl] = page.imageUrl
+        this[PageTable.chapter] = chapterId
     }
 }
 

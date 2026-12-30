@@ -224,11 +224,33 @@ object MangaController {
             },
         )
 
+    val checkDownloads =
+        handler(
+            pathParam<Int>("mangaId"),
+            documentWith = {
+                withOperation {
+                    summary("Check the downloaded chapters of a manga")
+                    description(
+                        "Fetches the missing pages of all downloaded chapters and creates missing PDFs, if these are enabled, in the background.",
+                    )
+                }
+            },
+            behaviorOf = { ctx, mangaId ->
+                val user = ctx.getAttribute(Attribute.TachideskUser)
+                user.requireUser()
+                user.requirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
+                ctx.json(ChapterPdfQueue.addManga(mangaId))
+            },
+            withResults = {
+                json<ChapterPdfQueue.Status>(HttpStatus.OK)
+            },
+        )
+
     val chapterPdfStatus =
         handler(
             documentWith = {
                 withOperation {
-                    summary("Get the progress of the PDF creation")
+                    summary("Get the progress of the PDF creation and the check of downloaded chapters")
                 }
             },
             behaviorOf = { ctx ->
