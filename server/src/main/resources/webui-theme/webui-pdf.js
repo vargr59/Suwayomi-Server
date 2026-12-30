@@ -545,8 +545,9 @@
     };
 
     // "Downloads" is in the sidebar, and on small screens on the page "More"
+    const DOWNLOADS_LINK = '#root a[href$="/downloads"]:not([href*="/settings/"])';
     const updateNavigation = () => {
-        document.querySelectorAll('#root a[href$="/downloads"]').forEach((downloads) => {
+        document.querySelectorAll(DOWNLOADS_LINK).forEach((downloads) => {
             const isSidebar = !!downloads.closest('.MuiDrawer-root');
             // an entry without badge that is not the current page
             const template = isSidebar
