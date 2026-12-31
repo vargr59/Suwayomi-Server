@@ -8,6 +8,7 @@ package suwayomi.tachidesk.manga.impl.download
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.github.reactivecircus.cache4k.Cache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
@@ -27,16 +30,34 @@ import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.server.serverConfig
+import kotlin.time.Duration.Companion.hours
 
 /**
  * Repairs downloaded chapters with missing pages and creates missing PDFs.
- * The jobs run one after the other. They are only kept in memory, finished ones until they get removed.
+ * The checks run one after the other, and at the same time the PDF creations do. The jobs are only kept in memory, finished ones until they get removed.
  */
 object ChapterCheckQueue {
     data class State(
-        val isPaused: Boolean,
+        val isRepairPaused: Boolean,
+        val isPdfPaused: Boolean,
         val jobs: List<Job>,
     )
+
+    /** Runs the jobs of one type. */
+    private class Worker(
+        val isRepair: Boolean,
+    ) {
+        @Volatile
+        var isPaused = false
+
+        /** Signals that there can be a chapter to start */
+        val wakeUps = Channel<Unit>(Channel.CONFLATED)
+    }
+
+    private val repairWorker = Worker(isRepair = true)
+    private val pdfWorker = Worker(isRepair = false)
+
+    private fun getWorker(isRepair: Boolean) = if (isRepair) repairWorker else pdfWorker
 
     /**
      * The chapters of one manga.
@@ -81,25 +102,34 @@ object ChapterCheckQueue {
     private val jobsFlow = MutableStateFlow<List<Job>>(emptyList())
     val jobs: StateFlow<List<Job>> = jobsFlow.asStateFlow()
 
-    @Volatile
-    private var isPaused = false
-
     val state: State
-        get() = State(isPaused, jobs.value)
+        get() = State(repairWorker.isPaused, pdfWorker.isPaused, jobs.value)
 
     /** Chapters by the id of their job, only accessed with the lock of this object */
     private val waitingChapters = mutableMapOf<Int, ArrayDeque<Chapter>>()
     private var lastJobId = 0
 
-    /** Signals that there can be a chapter to start */
-    private val wakeUps = Channel<Unit>(Channel.CONFLATED)
+    /** A check and a PDF creation must not work on the same chapter at the same time */
+    private val mutexByChapterId: Cache<Int, Mutex> =
+        Cache
+            .Builder<Int, Mutex>()
+            .expireAfterAccess(1.hours)
+            .build()
+
+    /**
+     * Only one chapter at a time gets missing pages from its source. Some sources can only have a few chapters open, and the user
+     * can be reading at the same time.
+     */
+    private val sourceMutex = Mutex()
 
     init {
-        scope.launch {
-            for (wakeUp in wakeUps) {
-                while (true) {
-                    val (job, chapter) = startNextChapter() ?: break
-                    process(job, chapter)
+        listOf(repairWorker, pdfWorker).forEach { worker ->
+            scope.launch {
+                for (wakeUp in worker.wakeUps) {
+                    while (true) {
+                        val (job, chapter) = startNextChapter(worker) ?: break
+                        process(job, chapter)
+                    }
                 }
             }
         }
@@ -111,14 +141,16 @@ object ChapterCheckQueue {
     /** Creates the PDFs of the chapters. */
     fun addPdfs(chapterIds: List<Int>): List<Job> = add(ChapterTable.id inList chapterIds, isRepair = false)
 
-    /** Starts no more chapters, a chapter that is already being checked gets finished. */
-    fun pause() {
-        isPaused = true
+    /** Starts no more chapters for the checks or the PDF creations, the current chapter gets finished. */
+    fun pause(isRepair: Boolean) {
+        getWorker(isRepair).isPaused = true
     }
 
-    fun resume() {
-        isPaused = false
-        wakeUps.trySend(Unit)
+    fun resume(isRepair: Boolean) {
+        getWorker(isRepair).apply {
+            isPaused = false
+            wakeUps.trySend(Unit)
+        }
     }
 
     /** Removes the job, a chapter that is already being checked gets finished. */
@@ -160,7 +192,7 @@ object ChapterCheckQueue {
             }
 
         return chaptersByManga.flatMap { (manga, chapters) -> addJob(manga.first, manga.second, chapters, isRepair) }.also {
-            wakeUps.trySend(Unit)
+            getWorker(isRepair).wakeUps.trySend(Unit)
         }
     }
 
@@ -188,9 +220,11 @@ object ChapterCheckQueue {
     }
 
     @Synchronized
-    private fun startNextChapter(): Pair<Job, Chapter>? {
-        if (isPaused) return null
-        val job = jobsFlow.value.firstOrNull { !waitingChapters[it.id].isNullOrEmpty() } ?: return null
+    private fun startNextChapter(worker: Worker): Pair<Job, Chapter>? {
+        if (worker.isPaused) return null
+        val job =
+            jobsFlow.value.firstOrNull { it.isRepair == worker.isRepair && !waitingChapters[it.id].isNullOrEmpty() }
+                ?: return null
         val chapters = waitingChapters.getValue(job.id)
         val chapter = chapters.removeFirst()
         if (chapters.isEmpty()) waitingChapters.remove(job.id)
@@ -203,7 +237,14 @@ object ChapterCheckQueue {
         chapter: Chapter,
     ) {
         try {
-            val isRepaired = process(job.id, job.mangaId, chapter, job.isRepair)
+            val isRepaired =
+                mutexByChapterId.get(chapter.id) { Mutex() }.withLock {
+                    if (ChapterDownloadHelper.hasMissingPages(job.mangaId, chapter.id)) {
+                        sourceMutex.withLock { process(job.id, job.mangaId, chapter, job.isRepair) }
+                    } else {
+                        process(job.id, job.mangaId, chapter, job.isRepair)
+                    }
+                }
             finishChapter(job.id) { if (isRepaired) it.copy(repaired = it.repaired + chapter.name) else it }
         } catch (e: Exception) {
             logger.error(e) { "Failed to process ${chapter.name} (${chapter.id}) of ${job.title} (${job.mangaId})" }

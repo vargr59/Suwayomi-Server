@@ -281,15 +281,16 @@ object MangaController {
 
     val pauseChecks =
         handler(
+            pathParam<Boolean>("isRepair"),
             documentWith = {
                 withOperation {
-                    summary("Pause the checks and PDF creations")
+                    summary("Pause the checks or the PDF creations")
                     description("A chapter that is already being checked gets finished.")
                 }
             },
-            behaviorOf = { ctx ->
+            behaviorOf = { ctx, isRepair ->
                 ctx.requireDownloadPermission()
-                ChapterCheckQueue.pause()
+                ChapterCheckQueue.pause(isRepair)
                 ctx.json(ChapterCheckQueue.state)
             },
             withResults = {
@@ -299,15 +300,16 @@ object MangaController {
 
     val resumeChecks =
         handler(
+            pathParam<Boolean>("isRepair"),
             documentWith = {
                 withOperation {
-                    summary("Resume the checks and PDF creations")
+                    summary("Resume the checks or the PDF creations")
                     description("Goes on with the next chapter.")
                 }
             },
-            behaviorOf = { ctx ->
+            behaviorOf = { ctx, isRepair ->
                 ctx.requireDownloadPermission()
-                ChapterCheckQueue.resume()
+                ChapterCheckQueue.resume(isRepair)
                 ctx.json(ChapterCheckQueue.state)
             },
             withResults = {

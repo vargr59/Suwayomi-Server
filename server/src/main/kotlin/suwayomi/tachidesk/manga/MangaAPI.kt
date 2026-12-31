@@ -38,8 +38,8 @@ object MangaAPI {
         path("check") {
             get(MangaController.checkJobs)
             post(MangaController.checkMangas)
-            post("pause", MangaController.pauseChecks)
-            post("resume", MangaController.resumeChecks)
+            post("pause/{isRepair}", MangaController.pauseChecks)
+            post("resume/{isRepair}", MangaController.resumeChecks)
             delete("{jobId}", MangaController.removeCheckJob)
         }
 

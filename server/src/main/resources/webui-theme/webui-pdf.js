@@ -12,7 +12,7 @@
  * - "Create PDFs of selected" in the menu of selected chapters, creates the missing PDFs on the server
  * - "Check downloaded chapters" in the toolbar of a manga and the menus of mangas in the library, fetches missing pages and
  *   creates missing PDFs on the server
- * - "Check" below "Downloads" in the navigation, shows the queue of these checks
+ * - "PDF" and "Check" below "Downloads" in the navigation, show the queues of the PDF creations and of these checks
  * - a switch below "Save as CBZ archive" in the download settings
  * If the WebUI changes and an entry finds no place anymore, it is missing and everything else keeps working.
  */
@@ -32,11 +32,13 @@
             nothingToCheck: 'No downloaded chapters',
             queued: (count) => (count > 1 ? `Added ${count} series to the queue` : 'Added to the queue'),
             checkTab: 'Check',
+            pdfTab: 'PDF creation',
             remaining: (count) => `${count} remaining`,
             back: 'Back',
             empty: 'The queue is empty',
             emptyHint:
                 'Open a series and press "Check downloaded chapters", or select several series in the library and use their menu.',
+            pdfEmptyHint: 'Open a series, select downloaded chapters and press "Create PDFs of selected" in their menu.',
             clearFinished: 'Clear finished',
             pause: 'Pause',
             resume: 'Resume',
@@ -46,7 +48,6 @@
             finished: 'Finished',
             stopping: 'Stops after this chapter',
             page: (page, count) => `fetching page ${page} / ${count}`,
-            onlyPdf: 'PDF',
             repairedChapters: 'Repaired',
             failedChapters: 'Failed',
             missingPages: (pages) => `missing pages ${pages}`,
@@ -73,11 +74,14 @@
             nothingToCheck: 'Aucun chapitre téléchargé',
             queued: (count) => (count > 1 ? `${count} séries ajoutées à la file` : 'Ajouté à la file'),
             checkTab: 'Vérification',
+            pdfTab: 'Création PDF',
             remaining: (count) => `${count} restants`,
             back: 'Retour',
             empty: 'La file est vide',
             emptyHint:
                 'Ouvre une série et appuie sur « Vérifier les chapitres téléchargés », ou sélectionne plusieurs séries dans la bibliothèque et passe par leur menu.',
+            pdfEmptyHint:
+                'Ouvre une série, sélectionne des chapitres téléchargés et choisis « Créer les PDF de la sélection » dans leur menu.',
             clearFinished: 'Effacer les terminées',
             pause: 'Suspendre',
             resume: 'Reprendre',
@@ -87,7 +91,6 @@
             finished: 'Terminé',
             stopping: "S'arrête après ce chapitre",
             page: (page, count) => `récupère la page ${page} / ${count}`,
-            onlyPdf: 'PDF',
             repairedChapters: 'Réparés',
             failedChapters: 'En échec',
             missingPages: (pages) => `pages manquantes : ${pages}`,
@@ -154,6 +157,8 @@
     let toast;
     let toastTimeout;
     let isJobToast = false;
+    /** The tab that a click on the toast opens */
+    let toastTab;
     let isProgressHidden = false;
     const showToast = (message, duration, isJob = false) => {
         isJobToast = isJob;
@@ -163,13 +168,13 @@
             toast.style.cssText =
                 'position:fixed;left:50%;bottom:88px;transform:translateX(-50%);z-index:2000;padding:12px 20px;' +
                 'border-radius:12px;background:#16161f;color:#fff;border:1px solid rgba(255,255,255,.1);' +
-                'box-shadow:0 12px 32px rgba(0,0,0,.5);font:500 14px/1.4 inherit;max-width:80vw';
+                'box-shadow:0 12px 32px rgba(0,0,0,.5);font:500 14px/1.4 inherit;width:max-content;max-width:80vw;white-space:pre-line';
             // The progress can take long, a click hides it until the result is known and shows the queue instead
             toast.addEventListener('click', () => {
                 toast.hidden = true;
                 if (isJobToast) {
                     isProgressHidden = true;
-                    openPanel();
+                    openPanel(toastTab);
                 }
             });
             document.body.append(toast);
@@ -223,7 +228,24 @@
 
     /** The checks and PDF creations of the server, one per manga */
     let jobs = [];
-    let isPaused = false;
+    /** The checks and the PDF creations have their own queue and tab, "getTexts" as the language gets loaded later */
+    const CHECK_TAB = {
+        hash: '#check',
+        icon: CHECK_ICON,
+        isRepair: true,
+        isPaused: false,
+        getTexts: () => ({ title: texts.checkTab, hint: texts.emptyHint, running: texts.checking, result: texts.checked }),
+    };
+    const PDF_TAB = {
+        hash: '#pdf',
+        icon: PDF_ICON,
+        isRepair: false,
+        isPaused: false,
+        getTexts: () => ({ title: texts.pdfTab, hint: texts.pdfEmptyHint, running: texts.creating, result: texts.created }),
+    };
+    const TABS = [PDF_TAB, CHECK_TAB];
+    const getTab = ({ isRepair }) => (isRepair ? CHECK_TAB : PDF_TAB);
+    const getTabJobs = (tab) => jobs.filter(({ isRepair }) => isRepair === tab.isRepair);
     /** The jobs of this page, their progress and result are shown in the toast */
     const trackedJobIds = new Set();
     let toastPausedUntil = 0;
@@ -231,46 +253,71 @@
     const sum = (list, getValue) => list.reduce((result, item) => result + getValue(item), 0);
     const listNames = (names) => names.slice(0, 10).join(', ') + (names.length > 10 ? '…' : '');
 
-    const updateJobToast = () => {
-        if (!trackedJobIds.size || Date.now() < toastPausedUntil) {
-            return;
-        }
+    const getProgressText = (trackedJobs, job) => {
+        const name = [job.title, job.current?.name].filter(Boolean).join(' – ');
+        const count = `${sum(trackedJobs, ({ done }) => done)} / ${sum(trackedJobs, ({ total }) => total)}`;
+        return `${getTab(job).getTexts().running} : ${name} (${count})`;
+    };
 
-        const trackedJobs = jobs.filter(({ id, isStopping }) => trackedJobIds.has(id) && !isStopping);
-        const job = trackedJobs.find(({ current }) => current) ?? trackedJobs.find(isActive);
-        const done = sum(trackedJobs, (item) => item.done);
-        if (job) {
-            if (isPanelOpen() || (isPaused && !job.current)) {
-                toast && isJobToast && (toast.hidden = true);
-            } else if (!isProgressHidden) {
-                const name = [job.title, job.current?.name].filter(Boolean).join(' – ');
-                const total = sum(trackedJobs, (item) => item.total);
-                showToast(`${job.isRepair ? texts.checking : texts.creating} : ${name} (${done} / ${total})`, undefined, true);
-            }
-            return;
-        }
-
-        trackedJobIds.clear();
-        isProgressHidden = false;
-        if (!trackedJobs.length || isPanelOpen()) {
-            toast && isJobToast && (toast.hidden = true);
-            return;
-        }
-        const failed = trackedJobs.flatMap((item) => item.failed);
-        const repairedCount = sum(trackedJobs, (item) => item.repaired.length);
-        const isRepair = trackedJobs.some((item) => item.isRepair);
-        const result = [(isRepair ? texts.checked : texts.created)(done - failed.length)];
+    const getResultText = (trackedJobs) => {
+        const failed = trackedJobs.flatMap((job) => job.failed);
+        const repairedCount = sum(trackedJobs, ({ repaired }) => repaired.length);
+        const count = sum(trackedJobs, ({ done }) => done) - failed.length;
+        const result = [getTab(trackedJobs[0]).getTexts().result(count)];
         if (repairedCount) {
             result.push(texts.repaired(repairedCount));
         }
         if (failed.length) {
             result.push(`${texts.createFailed(failed.length)} (${listNames(failed.map(({ name }) => name))})`);
         }
-        showToast(result.join(', '), failed.length ? 60_000 : 6000, true);
+        return result.join(', ');
+    };
+
+    const updateJobToast = () => {
+        if (!trackedJobIds.size || Date.now() < toastPausedUntil) {
+            return;
+        }
+
+        const progress = [];
+        TABS.forEach((tab) => {
+            const trackedJobs = getTabJobs(tab).filter(({ id, isStopping }) => trackedJobIds.has(id) && !isStopping);
+            const job = trackedJobs.find(({ current }) => current) ?? trackedJobs.find(isActive);
+            if (job) {
+                if (job.current || !tab.isPaused) {
+                    progress.push(getProgressText(trackedJobs, job));
+                    toastTab = tab;
+                }
+                return;
+            }
+
+            trackedJobs.forEach(({ id }) => trackedJobIds.delete(id));
+            if (trackedJobs.length && !getOpenTab()) {
+                const duration = trackedJobs.some(({ failed }) => failed.length) ? 60_000 : 6000;
+                toastTab = tab;
+                showToast(getResultText(trackedJobs), duration, true);
+                // the progress of the other tab comes back afterwards
+                toastPausedUntil = Date.now() + 6000;
+            }
+        });
+        // removed jobs
+        [...trackedJobIds].filter((id) => !jobs.some((job) => job.id === id)).forEach((id) => trackedJobIds.delete(id));
+
+        if (Date.now() < toastPausedUntil) {
+            return;
+        }
+        if (progress.length && !getOpenTab()) {
+            if (!isProgressHidden) {
+                showToast(progress.join('\n'), undefined, true);
+            }
+        } else if (toast && isJobToast) {
+            toast.hidden = true;
+        }
     };
 
     const setState = (state) => {
-        ({ jobs, isPaused } = state);
+        jobs = state.jobs;
+        CHECK_TAB.isPaused = state.isRepairPaused;
+        PDF_TAB.isPaused = state.isPdfPaused;
         updateJobToast();
         updateNavigation();
         updatePanel();
@@ -293,7 +340,7 @@
                     delay = 5000;
                 }
                 await sleep(delay);
-            } while (jobs.some(isActive) || isPanelOpen());
+            } while (jobs.some(isActive) || getOpenTab());
         } finally {
             isPolling = false;
         }
@@ -310,7 +357,9 @@
 
             newJobs.forEach(({ id }) => trackedJobIds.add(id));
             isProgressHidden = false;
-            if (!isPanelOpen() && (newJobs.length > 1 || isPaused || jobs.some(isActive))) {
+            toastTab = getTab(newJobs[0]);
+            const { isPaused } = toastTab;
+            if (!getOpenTab() && (newJobs.length > 1 || isPaused || getTabJobs(toastTab).some(isActive))) {
                 const queued = texts.queued(newJobs.length);
                 showToast(isPaused ? `${queued} (${texts.paused})` : queued, 4000, true);
                 toastPausedUntil = Date.now() + 2000;
@@ -335,7 +384,7 @@
     };
 
     const removeJobs = (jobIds) => changeQueue(jobIds, 'DELETE');
-    const togglePause = () => changeQueue([isPaused ? 'resume' : 'pause'], 'POST');
+    const togglePause = ({ isPaused, isRepair }) => changeQueue([`${isPaused ? 'resume' : 'pause'}/${isRepair}`], 'POST');
 
     // The page can be reloaded while the server is still busy
     const resumeProgress = async () => {
@@ -350,15 +399,17 @@
     const checkManga = () => checkMangas([getMangaId()]);
 
     /*
-     * The router of the WebUI only knows its own pages, so the queue is a panel above the current page.
+     * The router of the WebUI only knows its own pages, so a queue is a panel above the current page.
      * It is open while the URL has its hash: "back" closes it, and so does every navigation of the WebUI.
      */
-    const PANEL_HASH = '#check';
-    const isPanelOpen = () => window.location.hash === PANEL_HASH;
+    const getOpenTab = () => TABS.find(({ hash }) => window.location.hash === hash);
     const getUrl = (hash) => `${window.location.pathname}${window.location.search}${hash}`;
-    const openPanel = () => {
-        if (!isPanelOpen()) {
-            window.history.pushState({ ...window.history.state, isCheckPanel: true }, '', getUrl(PANEL_HASH));
+    const openPanel = (tab) => {
+        const openTab = getOpenTab();
+        if (!openTab) {
+            window.history.pushState({ ...window.history.state, isCheckPanel: true }, '', getUrl(tab.hash));
+        } else if (openTab !== tab) {
+            window.history.replaceState(window.history.state, '', getUrl(tab.hash));
         }
         updateJobToast();
         updateNavigation();
@@ -424,9 +475,9 @@
         back.innerHTML = `<svg viewBox="0 0 24 24"><path d="${BACK_ICON}"></path></svg>`;
         const title = create('h1');
         const clear = create('button', {
-            onClick: () => removeJobs(jobs.filter((job) => !isActive(job)).map(({ id }) => id)),
+            onClick: () => removeJobs(getTabJobs(getOpenTab()).filter((job) => !isActive(job)).map(({ id }) => id)),
         });
-        const pause = create('button', { onClick: togglePause });
+        const pause = create('button', { onClick: () => togglePause(getOpenTab()) });
         const list = create('main');
         const element = create('section', {}, [create('header', {}, [back, title, clear, pause]), list]);
         element.id = 'check-panel';
@@ -457,15 +508,15 @@
 
     const getStatusText = (job) => {
         const count = `${job.done} / ${job.total}`;
-        const type = job.isRepair ? [] : [texts.onlyPdf];
+        const { isPaused } = getTab(job);
         if (!isActive(job)) {
-            return [texts.finished, count, ...type].join(' · ');
+            return [texts.finished, count].join(' · ');
         }
         if (!job.current) {
-            return [isPaused ? texts.paused : texts.waiting, count, ...type].join(' · ');
+            return [isPaused ? texts.paused : texts.waiting, count].join(' · ');
         }
         const { name, page, pageCount } = job.current;
-        return [count, ...type, name, page && texts.page(page, pageCount), job.isStopping ? texts.stopping : isPaused && texts.pausing]
+        return [count, name, page && texts.page(page, pageCount), job.isStopping ? texts.stopping : isPaused && texts.pausing]
             .filter(Boolean)
             .join(' · ');
     };
@@ -492,7 +543,8 @@
     };
 
     const updatePanel = () => {
-        if (!isPanelOpen()) {
+        const tab = getOpenTab();
+        if (!tab) {
             if (panel) {
                 panel.element.hidden = true;
             }
@@ -516,15 +568,17 @@
         });
         element.style.setProperty('--check-accent', accent ? getComputedStyle(accent).backgroundColor : '#a78bfa');
         back.setAttribute('aria-label', texts.back);
-        element.setAttribute('aria-label', texts.checkTab);
-        setText(title, texts.checkTab);
+        const tabTexts = tab.getTexts();
+        const tabJobs = getTabJobs(tab);
+        element.setAttribute('aria-label', tabTexts.title);
+        setText(title, tabTexts.title);
         setText(clear, texts.clearFinished);
-        clear.hidden = jobs.every(isActive);
-        setText(pause, isPaused ? texts.resume : texts.pause);
-        pause.hidden = !isPaused && !jobs.some(isActive);
+        clear.hidden = tabJobs.every(isActive);
+        setText(pause, tab.isPaused ? texts.resume : texts.pause);
+        pause.hidden = !tab.isPaused && !tabJobs.some(isActive);
 
         const getRank = (job) => (job.current ? 0 : isActive(job) ? 1 : 2);
-        const sortedJobs = jobs.toSorted((a, b) => getRank(a) - getRank(b));
+        const sortedJobs = tabJobs.toSorted((a, b) => getRank(a) - getRank(b));
         const elements = sortedJobs.map((job) => {
             const row = rows.get(job.id) ?? createRow(job);
             rows.set(job.id, row);
@@ -534,14 +588,59 @@
         [...rows.keys()].filter((id) => !jobs.some((job) => job.id === id)).forEach((id) => rows.delete(id));
         if (!elements.length) {
             if (!empty.childElementCount) {
-                empty.append(create('strong', { text: texts.empty }), create('p', { className: 'check-muted', text: texts.emptyHint }));
+                empty.append(create('strong'), create('p', { className: 'check-muted' }));
             }
+            setText(empty.firstChild, texts.empty);
+            setText(empty.lastChild, tabTexts.hint);
             elements.push(empty);
         }
         if (elements.length !== list.children.length || elements.some((item, index) => item !== list.children[index])) {
             list.replaceChildren(...elements);
         }
         pollJobs();
+    };
+
+    const updateNavigationItem = (tab, previous, template, look) => {
+        const next = previous.nextElementSibling;
+        let item = next?.dataset.checkNav === tab.hash ? next : null;
+        if (item?.dataset.look !== look) {
+            item?.remove();
+            item = template.cloneNode(true);
+            item.dataset.checkNav = tab.hash;
+            item.dataset.look = look;
+            item.classList.remove('Mui-focusVisible');
+            item.querySelectorAll('.MuiTouchRipple-root').forEach((element) => element.remove());
+            setIcon(item, tab.icon);
+            item.addEventListener('click', (event) => {
+                event.preventDefault();
+                openPanel(tab);
+            });
+            previous.after(item);
+        }
+
+        const url = getUrl(tab.hash);
+        if (item.getAttribute('href') !== url) {
+            item.setAttribute('href', url);
+        }
+        setText(
+            item.querySelector('.MuiListItemText-primary p') ?? item.querySelector('.MuiListItemText-primary'),
+            tab.getTexts().title,
+        );
+        const count = sum(getTabJobs(tab), ({ done, total }) => total - done);
+        const secondary = item.querySelector('.MuiListItemText-secondary, .MuiListItemText-root > .MuiTypography-caption');
+        if (secondary) {
+            const row = item.querySelector('li');
+            const isCollapsed = !!row && getComputedStyle(row).flexDirection === 'column';
+            const state = [tab.isPaused && texts.paused, texts.remaining(count)].filter(Boolean).join(' – ');
+            setText(secondary, count && !isCollapsed ? state : '');
+        }
+        const badge = item.querySelector('.MuiBadge-badge');
+        if (badge) {
+            setText(badge, count ? `${count > 99 ? '99+' : count}` : '');
+            badge.style.transform = count ? 'scale(1) translate(50%, -50%)' : '';
+        }
+        item.toggleAttribute('aria-current', getOpenTab() === tab);
+        return item;
     };
 
     // "Downloads" is in the sidebar, and on small screens on the page "More"
@@ -559,39 +658,12 @@
                 return;
             }
 
-            const next = downloads.nextElementSibling;
-            let item = next?.matches('[data-check-nav]') ? next : null;
             // the sidebar can be collapsed
             const look = [template, ...template.querySelectorAll('*')].map((element) => element.getAttribute('class')).join();
-            if (item?.dataset.checkNav !== look) {
-                item?.remove();
-                item = template.cloneNode(true);
-                item.dataset.checkNav = look;
-                item.classList.remove('Mui-focusVisible');
-                item.querySelectorAll('.MuiTouchRipple-root').forEach((element) => element.remove());
-                item.setAttribute('href', getUrl(PANEL_HASH));
-                setIcon(item, CHECK_ICON);
-                item.addEventListener('click', (event) => {
-                    event.preventDefault();
-                    openPanel();
-                });
-                downloads.after(item);
-            }
-
-            const count = sum(jobs, ({ done, total }) => total - done);
-            setText(item.querySelector('.MuiListItemText-primary p') ?? item.querySelector('.MuiListItemText-primary'), texts.checkTab);
-            const secondary = item.querySelector('.MuiListItemText-secondary, .MuiListItemText-root > .MuiTypography-caption');
-            if (secondary) {
-                const row = item.querySelector('li');
-                const isCollapsed = !!row && getComputedStyle(row).flexDirection === 'column';
-                setText(secondary, count && !isCollapsed ? [isPaused && texts.paused, texts.remaining(count)].filter(Boolean).join(' – ') : '');
-            }
-            const badge = item.querySelector('.MuiBadge-badge');
-            if (badge) {
-                setText(badge, count ? `${count > 99 ? '99+' : count}` : '');
-                badge.style.transform = count ? 'scale(1) translate(50%, -50%)' : '';
-            }
-            item.toggleAttribute('aria-current', isPanelOpen());
+            let previous = downloads;
+            TABS.forEach((tab) => {
+                previous = updateNavigationItem(tab, previous, template, look);
+            });
         });
     };
 
@@ -777,7 +849,7 @@
         addSetting();
         addCheckButton();
         updateNavigation();
-        if (panel || isPanelOpen()) {
+        if (panel || getOpenTab()) {
             updatePanel();
         }
     };

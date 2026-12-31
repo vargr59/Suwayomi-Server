@@ -46,6 +46,12 @@ object ChapterDownloadHelper {
         chapterId: Int,
     ): Boolean = provider(mangaId, chapterId).delete()
 
+    /** @see ChaptersFilesProvider.hasMissingPages */
+    suspend fun hasMissingPages(
+        mangaId: Int,
+        chapterId: Int,
+    ): Boolean = provider(mangaId, chapterId).hasMissingPages()
+
     /** @see ChaptersFilesProvider.repair */
     suspend fun repair(
         mangaId: Int,
