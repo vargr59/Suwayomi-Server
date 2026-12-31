@@ -99,11 +99,32 @@ sed -i -r "s/server.globalUpdateInterval = ([0-9\.]+|[a-zA-Z]+)( #)?/server.glob
 
 # Authentication
 AUTH_MODE_VAL="${AUTH_MODE:-$( [ "$BASIC_AUTH_ENABLED" = "true" ] && echo 'basic_auth' || echo "" )}"
+# Cloudflare Access replaces the login of the server
+case "$AUTH_MODE_VAL" in
+    [Cc][Ll][Oo][Uu][Dd][Ff][Ll][Aa][Rr][Ee])
+        CLOUDFLARE_ACCESS_ENABLED="true"
+        AUTH_MODE_VAL="none"
+        ;;
+    "") CLOUDFLARE_ACCESS_ENABLED="" ;;
+    *) CLOUDFLARE_ACCESS_ENABLED="false" ;;
+esac
 AUTH_USERNAME_VAL="${AUTH_USERNAME:-$BASIC_AUTH_USERNAME}"
 AUTH_PASSWORD_VAL="${AUTH_PASSWORD:-$BASIC_AUTH_PASSWORD}"
 sed -i -r "s/server.authMode = \"*([a-zA-Z0-9_]+)\"*( #)?/server.authMode = ${AUTH_MODE_VAL:-\1} #/" /home/suwayomi/.local/share/Tachidesk/server.conf
 sed -i -r "s/server.authUsername = \"(.*?)\"( #)?/server.authUsername = \"${AUTH_USERNAME_VAL:-\1}\" #/" /home/suwayomi/.local/share/Tachidesk/server.conf
 sed -i -r "s/server.authPassword = \"(.*?)\"( #)?/server.authPassword = \"${AUTH_PASSWORD_VAL:-\1}\" #/" /home/suwayomi/.local/share/Tachidesk/server.conf
+# the settings are missing in the server.conf of earlier versions
+if ! grep -q "^server.cloudflareAccessEnabled = " /home/suwayomi/.local/share/Tachidesk/server.conf; then
+    printf '\nserver.cloudflareAccessEnabled = false\n' >> /home/suwayomi/.local/share/Tachidesk/server.conf
+fi
+for setting in cloudflareTeamDomain cloudflareAccessAud; do
+    if ! grep -q "^server.$setting = " /home/suwayomi/.local/share/Tachidesk/server.conf; then
+        printf '\nserver.%s = ""\n' "$setting" >> /home/suwayomi/.local/share/Tachidesk/server.conf
+    fi
+done
+sed -i -r "s/server.cloudflareAccessEnabled = ([0-9]+|[a-zA-Z]+)( #)?/server.cloudflareAccessEnabled = ${CLOUDFLARE_ACCESS_ENABLED:-\1} #/" /home/suwayomi/.local/share/Tachidesk/server.conf
+sed -i -r "s|server.cloudflareTeamDomain = \"(.*?)\"( #)?|server.cloudflareTeamDomain = \"${CF_TEAM_DOMAIN:-\1}\" #|" /home/suwayomi/.local/share/Tachidesk/server.conf
+sed -i -r "s|server.cloudflareAccessAud = \"(.*?)\"( #)?|server.cloudflareAccessAud = \"${CF_ACCESS_AUD:-\1}\" #|" /home/suwayomi/.local/share/Tachidesk/server.conf
 sed -i -r "s/server.jwtAudience = \"(.*?)\"( #)?/server.jwtAudience = \"${JWT_AUDIENCE:-\1}\" #/" /home/suwayomi/.local/share/Tachidesk/server.conf
 sed -i -r "s/server.jwtTokenExpiry = \"(.*?)\"( #)?/server.jwtTokenExpiry = \"${JWT_TOKEN_EXPIRY:-\1}\" #/" /home/suwayomi/.local/share/Tachidesk/server.conf
 sed -i -r "s/server.jwtRefreshExpiry = \"(.*?)\"( #)?/server.jwtRefreshExpiry = \"${JWT_REFRESH_EXPIRY:-\1}\" #/" /home/suwayomi/.local/share/Tachidesk/server.conf

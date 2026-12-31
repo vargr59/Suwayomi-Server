@@ -17,10 +17,13 @@ services:
     environment:
       TZ: ${TZ:-Europe/Paris}
       # What is set here replaces the setting of the WebUI at each start, what is empty leaves it alone.
-      # NONE, SIMPLE_LOGIN or UI_LOGIN. Without a login, everyone who reaches the port has full access
+      # NONE, SIMPLE_LOGIN, UI_LOGIN or CLOUDFLARE. Without a login, everyone who reaches the port has full access
       AUTH_MODE: ${AUTH_MODE:-}
       AUTH_USERNAME: ${AUTH_USERNAME:-}
       AUTH_PASSWORD: ${AUTH_PASSWORD:-}
+      # For CLOUDFLARE, the team domain and the AUD tag of the Cloudflare Access application
+      CF_TEAM_DOMAIN: ${CF_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
       # Stores to install extensions from, as a list: ["https://..."]
       EXTENSION_STORES: ${EXTENSION_STORES:-}
     volumes:

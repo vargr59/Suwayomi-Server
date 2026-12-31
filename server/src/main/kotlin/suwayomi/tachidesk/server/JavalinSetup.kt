@@ -45,6 +45,7 @@ import suwayomi.tachidesk.i18n.MR
 import suwayomi.tachidesk.manga.MangaAPI
 import suwayomi.tachidesk.manga.impl.util.network.isHostUnreachable
 import suwayomi.tachidesk.opds.OpdsAPI
+import suwayomi.tachidesk.server.user.CloudflareAccess
 import suwayomi.tachidesk.server.user.ForbiddenException
 import suwayomi.tachidesk.server.user.UnauthorizedException
 import suwayomi.tachidesk.server.user.UserType
@@ -146,7 +147,10 @@ object JavalinSetup {
                         after { ctx ->
                             // If not matched, the request was for an invalid endpoint
                             // Return a 404 instead of redirecting to the UI for usability
-                            if (ctx.endpoints().lastHttpEndpoint()?.path == null || ctx.endpoints().lastHttpEndpoint()?.path == "*") {
+                            // Requests refused by CloudflareAccess have no endpoint either
+                            if (ctx.status() != HttpStatus.FORBIDDEN &&
+                                (ctx.endpoints().lastHttpEndpoint()?.path == null || ctx.endpoints().lastHttpEndpoint()?.path == "*")
+                            ) {
                                 throw NotFoundResponse()
                             }
                         }
@@ -290,6 +294,10 @@ object JavalinSetup {
                 return username == serverConfig.authUsername.value
             }
 
+            if (serverConfig.cloudflareAccessEnabled.value) {
+                runBlocking { CloudflareAccess.requireAccess(ctx) }
+            }
+
             if (authMode == AuthMode.SIMPLE_LOGIN && !cookieValid() && !isApi) {
                 val url =
                     "$loginPath?redirect=" +
@@ -324,6 +332,10 @@ object JavalinSetup {
                 val (username, password) = basicAuthCredentials
                 return username == serverConfig.authUsername.value &&
                     password == serverConfig.authPassword.value
+            }
+
+            if (serverConfig.cloudflareAccessEnabled.value) {
+                runBlocking { CloudflareAccess.requireAccess(ctx) }
             }
 
             if (authMode == AuthMode.BASIC_AUTH && !credentialsValid()) {

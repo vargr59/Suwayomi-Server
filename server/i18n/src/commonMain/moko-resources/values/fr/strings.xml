@@ -120,4 +120,7 @@
     <string name="opds_chapter_title_oneshot">One shot</string>
     <string name="login_failed">Nom d\'utilisateur ou mot de passe invalide</string>
     <string name="login_csrf_expired">Le formulaire a expiré</string>
+    <string name="cloudflare_access_required">Passez par votre adresse Cloudflare pour ouvrir le serveur</string>
+    <string name="cloudflare_access_invalid">Session Cloudflare invalide ou expirée, reconnectez-vous</string>
+    <string name="cloudflare_access_incomplete">Connexion Cloudflare incomplète : CF_TEAM_DOMAIN ou CF_ACCESS_AUD manque</string>
 </resources>
