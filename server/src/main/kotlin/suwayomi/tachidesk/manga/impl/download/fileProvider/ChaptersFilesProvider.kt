@@ -238,6 +238,9 @@ abstract class ChaptersFilesProvider<Type : FileType>(
         }
     }
 
+    /** Whether the download has empty files for pages the source did not send. */
+    suspend fun hasMissingPages(): Boolean = getImageFiles().any { it.getName() != COMIC_INFO_FILE && it.getSize() == 0L }
+
     /**
      * Replaces the empty files of the download, for which the source did not send an image, with the images of the source.
      *
