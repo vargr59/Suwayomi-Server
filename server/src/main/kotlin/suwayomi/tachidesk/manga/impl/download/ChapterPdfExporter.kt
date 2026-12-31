@@ -20,6 +20,7 @@ import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.pdmodel.PDPageContentStream
 import org.apache.pdfbox.pdmodel.common.PDRectangle
 import org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.impl.Page
@@ -31,10 +32,16 @@ import suwayomi.tachidesk.server.serverConfig
 import suwayomi.tachidesk.util.ConversionUtil
 import java.awt.Color
 import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import javax.imageio.IIOImage
+import javax.imageio.ImageIO
+import javax.imageio.ImageTypeSpecifier
+import javax.imageio.ImageWriteParam
+import javax.imageio.metadata.IIOMetadataNode
 
 /** Saves a downloaded chapter as a PDF with a single, continuous page. */
 object ChapterPdfExporter {
@@ -46,10 +53,7 @@ object ChapterPdfExporter {
 
     private const val PAGE_WIDTH = 595f
 
-    /** Larger pages are cut off or refused by some readers, the user unit scales the page up instead */
-    private const val MAX_PAGE_HEIGHT = 14400f
-
-    private const val JPEG_QUALITY = 0.9f
+    private const val JPEG_QUALITY = 0.95f
 
     /** @return the PDF of a downloaded chapter, which is only created if there is no complete one yet */
     suspend fun getOrCreate(
@@ -73,6 +77,22 @@ object ChapterPdfExporter {
             if (pdfFile.exists()) deletePartial(pdfFile, ChapterDownloadHelper.getImageCount(mangaId, chapterId))
         }
     }
+
+    /**
+     * Whether the PDF of the chapter was saved by a previous version, which made the pages of long chapters narrower. Many readers
+     * ignore the user unit that should have scaled them up again.
+     */
+    suspend fun isOutdated(
+        mangaId: Int,
+        chapterId: Int,
+    ): Boolean =
+        withIOContext {
+            val pdfFile = File(getChapterPdfPath(mangaId, chapterId))
+            pdfFile.exists() && isOutdated(pdfFile)
+        }
+
+    private fun isOutdated(pdfFile: File): Boolean =
+        checkOwnPdf(pdfFile) { document -> document.numberOfPages == 1 && document.getPage(0).userUnit != 1f }
 
     private fun deletePartial(
         pdfFile: File,
@@ -101,7 +121,7 @@ object ChapterPdfExporter {
             suspend fun save(pages: List<suspend () -> ByteArray>) {
                 if (pdfFile.exists()) {
                     deletePartial(pdfFile, pages.size)
-                    if (keepExisting && pdfFile.exists()) return
+                    if (keepExisting && pdfFile.exists() && !isOutdated(pdfFile)) return
                 }
                 write(pages, pdfFile)
                 logger.debug { "saved $pdfFile" }
@@ -132,26 +152,31 @@ object ChapterPdfExporter {
             pdfFile
         }
 
-    /**
-     * Whether a previous version, which left out missing pages, saved the PDF without all pages. The folder can also have
-     * PDFs of other programs, which are never partial.
-     */
+    /** Whether a previous version, which left out missing pages, saved the PDF without all pages. */
     private fun isPartial(
         pdfFile: File,
         pageCount: Int,
     ): Boolean =
+        checkOwnPdf(pdfFile) { document ->
+            document.numberOfPages == 1 &&
+                (
+                    document
+                        .getPage(0)
+                        .resources
+                        ?.xObjectNames
+                        ?.count() ?: 0
+                ) in 1 until pageCount
+        }
+
+    /** The folder can also have PDFs of other programs, for which the result is always false. */
+    private fun checkOwnPdf(
+        pdfFile: File,
+        check: (PDDocument) -> Boolean,
+    ): Boolean =
         try {
             Loader.loadPDF(pdfFile).use { document ->
                 val isFromOtherProgram = document.documentInformation.run { producer != null || creator != null }
-                !isFromOtherProgram &&
-                    document.numberOfPages == 1 &&
-                    (
-                        document
-                            .getPage(0)
-                            .resources
-                            ?.xObjectNames
-                            ?.count() ?: 0
-                    ) in 1 until pageCount
+                !isFromOtherProgram && check(document)
             }
         } catch (e: IOException) {
             logger.warn(e) { "Failed to read $pdfFile" }
@@ -180,19 +205,16 @@ object ChapterPdfExporter {
                     }
 
                 val heights = images.map { it.height * PAGE_WIDTH / it.width }
-                val scale = maxOf(1f, heights.sum() / MAX_PAGE_HEIGHT)
-                val pageWidth = PAGE_WIDTH / scale
-                val pageHeight = heights.sum() / scale
+                val pageHeight = heights.sum()
 
-                val page = PDPage(PDRectangle(pageWidth, pageHeight))
-                page.userUnit = scale
+                val page = PDPage(PDRectangle(PAGE_WIDTH, pageHeight))
                 document.addPage(page)
 
                 PDPageContentStream(document, page).use { content ->
                     var y = pageHeight
                     images.zip(heights).forEach { (image, height) ->
-                        y -= height / scale
-                        content.drawImage(image, 0f, y, pageWidth, height / scale)
+                        y -= height
+                        content.drawImage(image, 0f, y, PAGE_WIDTH, height)
                     }
                 }
 
@@ -224,6 +246,41 @@ object ChapterPdfExporter {
         } finally {
             graphics.dispose()
         }
-        return JPEGFactory.createFromImage(document, opaqueImage, JPEG_QUALITY)
+        // the other types are already compressed with losses, saving them without would only make the PDF several times larger
+        return when (type) {
+            ImageUtil.ImageType.PNG, ImageUtil.ImageType.GIF -> LosslessFactory.createFromImage(document, opaqueImage)
+            else -> JPEGFactory.createFromByteArray(document, toJpeg(opaqueImage))
+        }
+    }
+
+    /** Keeps the full resolution of the colors, which is halved by default and blurs colored edges and text. */
+    private fun toJpeg(image: BufferedImage): ByteArray {
+        val writer = ImageIO.getImageWritersByFormatName("jpeg").next()
+        try {
+            val params =
+                writer.defaultWriteParam.apply {
+                    compressionMode = ImageWriteParam.MODE_EXPLICIT
+                    compressionQuality = JPEG_QUALITY
+                }
+            val metadata = writer.getDefaultImageMetadata(ImageTypeSpecifier(image), params)
+            val root = metadata.getAsTree(metadata.nativeMetadataFormatName) as IIOMetadataNode
+            val components = root.getElementsByTagName("componentSpec")
+            for (i in 0 until components.length) {
+                (components.item(i) as IIOMetadataNode).apply {
+                    setAttribute("HsamplingFactor", "1")
+                    setAttribute("VsamplingFactor", "1")
+                }
+            }
+            metadata.setFromTree(metadata.nativeMetadataFormatName, root)
+
+            val output = ByteArrayOutputStream()
+            ImageIO.createImageOutputStream(output).use {
+                writer.output = it
+                writer.write(null, IIOImage(image, null, metadata), params)
+            }
+            return output.toByteArray()
+        } finally {
+            writer.dispose()
+        }
     }
 }

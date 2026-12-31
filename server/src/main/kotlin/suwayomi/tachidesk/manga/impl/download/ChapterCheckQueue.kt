@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,10 +28,12 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
+import suwayomi.tachidesk.manga.impl.util.renameLegacyPdfs
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.server.serverConfig
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * Repairs downloaded chapters with missing pages and creates missing PDFs.
@@ -64,6 +67,7 @@ object ChapterCheckQueue {
      * The chapters of one manga.
      *
      * @property isRepair whether missing pages get fetched, otherwise only PDFs get created
+     * @property isAutomatic whether the server added the job on its own
      * @property isStopping whether the job was removed and only waits for the current chapter
      * @property repaired names of the chapters that had missing pages and are complete now
      */
@@ -72,6 +76,7 @@ object ChapterCheckQueue {
         val mangaId: Int,
         val title: String,
         val isRepair: Boolean,
+        val isAutomatic: Boolean,
         val total: Int,
         val done: Int = 0,
         val isStopping: Boolean = false,
@@ -96,6 +101,9 @@ object ChapterCheckQueue {
         val id: Int,
         val name: String,
     )
+
+    private val AUTOMATIC_CHECK_DELAY = 2.minutes
+    private val AUTOMATIC_CHECK_INTERVAL = 24.hours
 
     private val logger = KotlinLogging.logger {}
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -142,6 +150,70 @@ object ChapterCheckQueue {
     /** Creates the PDFs of the chapters. */
     fun addPdfs(chapterIds: List<Int>): List<Job> = add(ChapterTable.id inList chapterIds, isRepair = false)
 
+    /**
+     * Checks the downloaded chapters on its own, a while after the start and then once a day. Sources that never send certain pages
+     * must not get asked for them too often.
+     */
+    fun startAutomaticChecks() {
+        scope.launch {
+            try {
+                if (serverConfig.pdfEnabled.value) renameLegacyPdfs()
+            } catch (e: Exception) {
+                logger.error(e) { "Failed to rename the PDFs" }
+            }
+            delay(AUTOMATIC_CHECK_DELAY)
+            while (true) {
+                try {
+                    addIncomplete()
+                } catch (e: Exception) {
+                    logger.error(e) { "Failed to check the downloaded chapters" }
+                }
+                delay(AUTOMATIC_CHECK_INTERVAL)
+            }
+        }
+    }
+
+    /** Adds the downloaded chapters with missing pages, and the ones whose PDF has to be created again. */
+    suspend fun addIncomplete(): List<Job> {
+        val chapters =
+            transaction {
+                ChapterTable
+                    .select(ChapterTable.id, ChapterTable.manga)
+                    .where { ChapterTable.isDownloaded eq true }
+                    .map { it[ChapterTable.manga].value to it[ChapterTable.id].value }
+            }
+        val incompleteIds = mutableListOf<Int>()
+        val outdatedPdfIds = mutableListOf<Int>()
+        chapters.forEach { (mangaId, chapterId) ->
+            try {
+                if (ChapterDownloadHelper.hasMissingPages(mangaId, chapterId)) {
+                    incompleteIds += chapterId
+                } else if (serverConfig.pdfEnabled.value && ChapterPdfExporter.isOutdated(mangaId, chapterId)) {
+                    outdatedPdfIds += chapterId
+                }
+            } catch (e: Exception) {
+                // for example deleted files
+                logger.debug(e) { "Failed to check chapter $chapterId of manga $mangaId" }
+            }
+        }
+        return addAutomatic(incompleteIds, isRepair = true) + addAutomatic(outdatedPdfIds, isRepair = false)
+    }
+
+    /** Checks a chapter that was just downloaded, sources often send a missing page at the second attempt. */
+    suspend fun addDownloaded(
+        mangaId: Int,
+        chapterId: Int,
+    ) {
+        if (ChapterDownloadHelper.hasMissingPages(mangaId, chapterId)) addAutomatic(listOf(chapterId), isRepair = true)
+    }
+
+    private fun addAutomatic(
+        chapterIds: List<Int>,
+        isRepair: Boolean,
+    ): List<Job> =
+        // databases limit the number of parameters
+        chapterIds.chunked(1000).flatMap { add(ChapterTable.id inList it, isRepair, isAutomatic = true) }
+
     /** Starts no more chapters for the checks or the PDF creations, the current chapter gets finished. */
     fun pause(isRepair: Boolean) {
         getWorker(isRepair).isPaused = true
@@ -178,6 +250,7 @@ object ChapterCheckQueue {
         condition: Op<Boolean>,
         isRepair: Boolean,
         mangaOrder: List<Int> = emptyList(),
+        isAutomatic: Boolean = false,
     ): List<Job> {
         val chaptersByManga =
             transaction {
@@ -192,7 +265,7 @@ object ChapterCheckQueue {
                     .sortedBy { (manga) -> mangaOrder.indexOf(manga.first) }
             }
 
-        return chaptersByManga.flatMap { (manga, chapters) -> addJob(manga.first, manga.second, chapters, isRepair) }.also {
+        return chaptersByManga.flatMap { (manga, chapters) -> addJob(manga.first, manga.second, chapters, isRepair, isAutomatic) }.also {
             getWorker(isRepair).wakeUps.trySend(Unit)
         }
     }
@@ -203,18 +276,20 @@ object ChapterCheckQueue {
         title: String,
         chapters: List<Chapter>,
         isRepair: Boolean,
+        isAutomatic: Boolean,
     ): List<Job> {
         val sameJobs = jobsFlow.value.filter { it.mangaId == mangaId && it.isRepair == isRepair && !it.isStopping }
         val (activeJobs, finishedJobs) = sameJobs.partition { it.done < it.total }
         val newChapters =
-            if (isRepair && activeJobs.isNotEmpty()) {
+            if (isRepair && activeJobs.any { !it.isAutomatic }) {
+                // contains all chapters of the manga
                 emptyList()
             } else {
                 chapters - activeJobs.flatMap { waitingChapters[it.id].orEmpty() }.toSet()
             }
         if (newChapters.isEmpty()) return activeJobs
 
-        val job = Job(++lastJobId, mangaId, title, isRepair, total = newChapters.size)
+        val job = Job(++lastJobId, mangaId, title, isRepair, isAutomatic, total = newChapters.size)
         waitingChapters[job.id] = ArrayDeque(newChapters)
         jobsFlow.update { it - finishedJobs.toSet() + job }
         return listOf(job)

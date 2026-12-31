@@ -10,10 +10,10 @@
  * Adds PDF entries to the official WebUI:
  * - "Save as PDF" in the menu of a chapter, saves the PDF on this device
  * - "Create PDFs of selected" in the menu of selected chapters, creates the missing PDFs on the server
- * - "Check downloaded chapters" in the toolbar of a manga and the menus of mangas in the library, fetches missing pages and
- *   creates missing PDFs on the server
- * - "PDF" and "Check" below "Downloads" in the navigation, show the queues of the PDF creations and of these checks
+ * - "PDF" and "Check" below "Downloads" in the navigation, show the queues of the PDF creations and of the checks, with which the
+ *   server fetches missing pages of downloaded chapters on its own
  * - a switch below "Save as CBZ archive" in the download settings
+ * It also removes the thin lines between the pages of the reader.
  * The entries for PDFs are missing if the server has them disabled.
  * If the WebUI changes and an entry finds no place anymore, it is missing and everything else keeps working.
  */
@@ -26,8 +26,6 @@
             created: (count) => `${count} PDFs are ready`,
             repaired: (count) => `${count} of them repaired`,
             createFailed: (count) => `${count} failed`,
-            check: 'Check downloaded chapters',
-            checkSelected: 'Check downloaded chapters of selected',
             checking: 'Checking',
             checked: (count) => `${count} chapters are complete`,
             nothingToCheck: 'No downloaded chapters',
@@ -37,8 +35,7 @@
             remaining: (count) => `${count} remaining`,
             back: 'Back',
             empty: 'The queue is empty',
-            emptyHint:
-                'Open a series and press "Check downloaded chapters", or select several series in the library and use their menu.',
+            emptyHint: 'Downloaded chapters get checked automatically. The ones with missing pages show up here and get repaired.',
             pdfEmptyHint: 'Open a series, select downloaded chapters and press "Create PDFs of selected" in their menu.',
             clearFinished: 'Clear finished',
             pause: 'Pause',
@@ -68,8 +65,6 @@
             created: (count) => `${count} PDF prêts`,
             repaired: (count) => `dont ${count} réparé${count > 1 ? 's' : ''}`,
             createFailed: (count) => `${count} en échec`,
-            check: 'Vérifier les chapitres téléchargés',
-            checkSelected: 'Vérifier les chapitres téléchargés de la sélection',
             checking: 'Vérification',
             checked: (count) => `${count} chapitres complets`,
             nothingToCheck: 'Aucun chapitre téléchargé',
@@ -80,7 +75,7 @@
             back: 'Retour',
             empty: 'La file est vide',
             emptyHint:
-                'Ouvre une série et appuie sur « Vérifier les chapitres téléchargés », ou sélectionne plusieurs séries dans la bibliothèque et passe par leur menu.',
+                'Les chapitres téléchargés sont vérifiés automatiquement. Ceux avec des pages manquantes apparaissent ici et sont réparés.',
             pdfEmptyHint:
                 'Ouvre une série, sélectionne des chapitres téléchargés et choisis « Créer les PDF de la sélection » dans leur menu.',
             clearFinished: 'Effacer les terminées',
@@ -402,14 +397,13 @@
             }
         }
         update();
-        jobs.filter(isActive).forEach(({ id }) => trackedJobIds.add(id));
-        if (trackedJobIds.size) {
+        // the ones that the server added on its own only show up in the navigation
+        jobs.filter((job) => isActive(job) && !job.isAutomatic).forEach(({ id }) => trackedJobIds.add(id));
+        if (jobs.some(isActive)) {
             pollJobs();
         }
     };
 
-    const getMangaId = () => /\/manga\/(\d+)\/?$/.exec(window.location.pathname)?.[1];
-    const checkManga = () => checkMangas([getMangaId()]);
 
     /*
      * The router of the WebUI only knows its own pages, so a queue is a panel above the current page.
@@ -692,21 +686,6 @@
         return [];
     };
 
-    // The menus of the library have the same component for one manga and for the selected ones
-    const getMenuMangas = (element) => {
-        const fiberKey = Object.keys(element).find((key) => key.startsWith('__reactFiber$'));
-        for (let fiber = element[fiberKey]; fiber; fiber = fiber.return) {
-            const { manga, selectedMangas, setHideMenu, parentMenuOpen } = fiber.memoizedProps ?? {};
-            if (parentMenuOpen) {
-                return null;
-            }
-            if (setHideMenu && (manga || selectedMangas)) {
-                return { isSingle: !!manga, mangas: manga ? [manga] : selectedMangas };
-            }
-        }
-        return null;
-    };
-
     // The menu does not know its chapter, it is the one that was pressed last
     let pressedChapter = null;
     const rememberChapter = ({ target }) => {
@@ -739,26 +718,6 @@
             return;
         }
 
-        // On small screens the toolbar of a manga is a menu
-        if (menu.closest('#chaptersMenu')) {
-            if (getMangaId()) {
-                appendMenuItem(menu, template, { icon: CHECK_ICON, text: texts.check, onClick: checkManga });
-            }
-            return;
-        }
-
-        const menuMangas = getMenuMangas(template);
-        if (menuMangas) {
-            const mangas = menuMangas.mangas.filter(({ downloadCount }) => downloadCount);
-            appendMenuItem(menu, template, {
-                icon: CHECK_ICON,
-                text: menuMangas.isSingle ? texts.check : `${texts.checkSelected}${mangas.length ? ` (${mangas.length})` : ''}`,
-                isDisabled: !mangas.length,
-                onClick: () => checkMangas(mangas.map(({ id }) => id)),
-            });
-            return;
-        }
-
         if (!isPdfEnabled) {
             return;
         }
@@ -779,32 +738,18 @@
         });
     };
 
-    const addCheckButton = () => {
-        const button = document.querySelector('[data-check-manga]');
-        // The label depends on the language, the icon of "Reload data from source" does not
-        const template = getMangaId() && document.querySelector('header button svg path[d^="M17.65 6.35"]')?.closest('button');
-        if (!template) {
-            button?.remove();
-            return;
-        }
-        if (button) {
-            if (button.title !== texts.check) {
-                button.title = texts.check;
-                button.setAttribute('aria-label', texts.check);
+    /*
+     * On some screens the end of a page is not at the end of a pixel, so that the background shines through as a thin line before
+     * the next page. The next page covers the end of the previous one instead.
+     */
+    const READER_STYLE = '[data-is-seamless] > img[alt^="Page #"] { margin-bottom: -1px }';
+    const removePageLines = () => {
+        document.querySelectorAll('img[alt="Page #1"]').forEach(({ parentElement: pages }) => {
+            // pages next to each other are in a flex box, there the margin centers them
+            if (!('isSeamless' in pages.dataset) && getComputedStyle(pages).display === 'block') {
+                pages.dataset.isSeamless = '';
             }
-            return;
-        }
-
-        const newButton = template.cloneNode(true);
-        newButton.dataset.checkManga = '';
-        newButton.disabled = false;
-        newButton.classList.remove('Mui-disabled', 'Mui-focusVisible');
-        newButton.querySelector('.MuiTouchRipple-root')?.remove();
-        newButton.title = texts.check;
-        newButton.setAttribute('aria-label', texts.check);
-        setIcon(newButton, CHECK_ICON);
-        newButton.addEventListener('click', checkManga);
-        template.after(newButton);
+        });
     };
 
     const addSetting = () => {
@@ -865,7 +810,7 @@
     const update = () => {
         document.querySelectorAll('.MuiMenu-list').forEach(addMenuItem);
         addSetting();
-        addCheckButton();
+        removePageLines();
         updateNavigation();
         if (panel || getOpenTab()) {
             updatePanel();
@@ -873,6 +818,7 @@
     };
 
     document.addEventListener('DOMContentLoaded', () => {
+        document.head.append(create('style', { text: READER_STYLE }));
         // The WebUI does not always change the page when it changes the URL
         ['popstate', 'resize', 'click'].forEach((type) =>
             window.addEventListener(type, () => {
