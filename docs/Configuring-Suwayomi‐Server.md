@@ -142,6 +142,9 @@ server.updateMangas = false
 ### Authentication
 ```
 server.authMode = "none" # none, basic_auth, simple_login or ui_login
+server.cloudflareAccessEnabled = false
+server.cloudflareTeamDomain = ""
+server.cloudflareAccessAud = ""
 server.authUsername = "user"
 server.authPassword = "pass"
 server.jwtAudience = "suwayomi-server-api"
@@ -153,6 +156,7 @@ server.jwtRefreshExpiry = "60d"
   - `simple_login` works similarly to Basic Authentication, but presents a custom login page. The login is stored via a cookie and needs to be refreshed on every server restart or every 30 minutes.  
   - Starting with v2.1.1894, another mode is available:
     `ui_login` is a new [JWT](https://en.wikipedia.org/wiki/JSON_Web_Token)-based authentication scheme, which tightly integrates with the chosen UI. Instead of restricting access completely, this allows the user to still open the UI (e.g. WebUI). Unlike the other two modes, this means the login page is entirely customizable by the UI. The `jwt*` settings can be used to tune session duration in this mode.
+- `server.cloudflareAccessEnabled = false` controls if only requests authenticated by [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/) are allowed. It requires `server.cloudflareTeamDomain`, the team domain, e.g. `your-team.cloudflareaccess.com`, and `server.cloudflareAccessAud`, the *Application Audience (AUD) Tag* of the Access application. Suwayomi then checks the token which Cloudflare adds to every request and refuses all requests without a valid one, also those from the local network. Everyone allowed by the Access policy uses the same admin account, there is no second login with `server.authMode = "none"`. In the Docker image, use the variables `AUTH_MODE=cloudflare`, `CF_TEAM_DOMAIN` and `CF_ACCESS_AUD`.
 - `server.authUsername` the username value that you have to provide when authenticating.
 - `server.authPassword` the password value that you have to provide when authenticating.
 - `server.jwtAudience` is any string to be embedded into the JWT token. See `aud` field in [JWT](https://en.wikipedia.org/wiki/JSON_Web_Token#Standard_fields).

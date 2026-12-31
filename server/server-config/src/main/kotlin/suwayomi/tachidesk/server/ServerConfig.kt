@@ -670,6 +670,33 @@ class ServerConfig(
         excludeFromBackup = true,
     )
 
+    // not an auth mode, as the settings of the WebUI can't show modes that it does not know
+    val cloudflareAccessEnabled: MutableStateFlow<Boolean> by BooleanSetting(
+        protoNumber = 90006,
+        group = SettingGroup.AUTH,
+        privacySafe = true,
+        defaultValue = false,
+        excludeFromBackup = true,
+        description = "Only allow requests that were authenticated by Cloudflare Access",
+    )
+
+    val cloudflareTeamDomain: MutableStateFlow<String> by StringSetting(
+        protoNumber = 90004,
+        group = SettingGroup.AUTH,
+        privacySafe = false,
+        defaultValue = "",
+        excludeFromBackup = true,
+        description = "Team domain of Cloudflare Access, e.g. your-team.cloudflareaccess.com",
+    )
+
+    val cloudflareAccessAud: MutableStateFlow<String> by StringSetting(
+        protoNumber = 90005,
+        group = SettingGroup.AUTH,
+        privacySafe = false,
+        defaultValue = "",
+        excludeFromBackup = true,
+        description = "Application Audience (AUD) Tag of the Cloudflare Access application, several are separated by commas",
+    )
 
     fun createDownloadConversionsMap(
         protoNumber: Int,
