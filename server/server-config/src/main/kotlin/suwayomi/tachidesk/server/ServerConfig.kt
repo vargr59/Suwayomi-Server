@@ -250,7 +250,7 @@ class ServerConfig(
         defaultValue = "",
         mustExist = true,
         excludeFromBackup = true,
-        description = "Save the PDFs as <path>/<manga>/<chapter>.pdf instead of in the folder mangas-pdf",
+        description = "Save the PDFs as <path>/<manga>/<manga> - <chapter>.pdf instead of in the folder mangas-pdf",
     )
 
     val downloadsPath: MutableStateFlow<String> by PathSetting(

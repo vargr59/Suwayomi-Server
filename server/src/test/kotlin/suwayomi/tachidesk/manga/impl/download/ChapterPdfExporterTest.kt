@@ -26,6 +26,7 @@ import org.apache.commons.compress.archivers.zip.ZipFile
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject
 import org.apache.pdfbox.rendering.PDFRenderer
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.batchInsert
@@ -42,7 +43,9 @@ import suwayomi.tachidesk.manga.impl.util.getChapterCachePath
 import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
 import suwayomi.tachidesk.manga.impl.util.getChapterPdfPath
+import suwayomi.tachidesk.manga.impl.util.getPdfFileName
 import suwayomi.tachidesk.manga.impl.util.lang.EMPTY
+import suwayomi.tachidesk.manga.impl.util.renameLegacyPdfs
 import suwayomi.tachidesk.manga.impl.util.source.GetSource
 import suwayomi.tachidesk.manga.impl.util.storage.NoImageException
 import suwayomi.tachidesk.manga.impl.util.updateMangaDownloadDir
@@ -99,17 +102,52 @@ class ChapterPdfExporterTest : ApplicationTest() {
         }
 
     @Test
-    fun scalesLongChaptersWithTheUserUnit() =
+    fun keepsTheWidthOfLongChapters() =
         runTest {
             val pdf = File(dir, "chapter.pdf")
             ChapterPdfExporter.write(List(10) { { image(Color.RED, 100, 1000, "jpg") } }, pdf)
 
             Loader.loadPDF(pdf).use { document ->
                 val page = document.getPage(0)
-                assertEquals(14400f, page.mediaBox.height, 1f)
-                assertEquals(595f, page.mediaBox.width * page.userUnit, 0.1f)
+                assertEquals(59500f, page.mediaBox.height, 1f)
+                assertEquals(595f, page.mediaBox.width)
+                assertEquals(1f, page.userUnit)
             }
         }
+
+    @Test
+    fun keepsTheQualityOfTheImages() =
+        runTest {
+            val pdf = File(dir, "chapter.pdf")
+            // thin colored lines get blurred if the colors are saved with half of the resolution
+            val image = BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB)
+            for (x in 0 until 64) for (y in 0 until 64) image.setRGB(x, y, if (x % 2 == 0) 0xff0000 else 0x0000ff)
+            val images = listOf("png", "webp").map { format -> ByteArrayOutputStream().also { check(ImageIO.write(image, format, it)) } }
+            ChapterPdfExporter.write(images.map { { it.toByteArray() } }, pdf)
+
+            Loader.loadPDF(pdf).use { document ->
+                val resources = document.getPage(0).resources
+                val (png, webp) = resources.xObjectNames.map { (resources.getXObject(it) as PDImageXObject).image }
+                for (x in 0 until 64) assertEquals(image.getRGB(x, 32), png.getRGB(x, 32))
+                val decoded = ImageIO.read(images[1].toByteArray().inputStream())
+                for (x in 0 until 64) {
+                    val expected = Color(decoded.getRGB(x, 32))
+                    val actual = Color(webp.getRGB(x, 32))
+                    assertEquals(expected.red.toFloat(), actual.red.toFloat(), 24f)
+                    assertEquals(expected.blue.toFloat(), actual.blue.toFloat(), 24f)
+                }
+            }
+        }
+
+    @Test
+    fun namesPdfsAfterTheMangaAndTheChapter() {
+        assertEquals("Title - Chapter 1.pdf", getPdfFileName("Title", "Chapter 1", null))
+        assertEquals("Title - Chapter 1 [Group].pdf", getPdfFileName("Title", "Chapter 1", "Group"))
+        assertEquals("A_B - Chapter 1_2.pdf", getPdfFileName("A/B", "Chapter 1:2", " "))
+        val longName = getPdfFileName("é".repeat(300), "Chapter 12", null)
+        assertTrue(longName.endsWith("é - Chapter 12.pdf"))
+        assertTrue(longName.toByteArray().size < 220)
+    }
 
     @Test
     fun leavesNoFileBehindWhenAPageIsNotAnImage() =
@@ -145,13 +183,13 @@ class ChapterPdfExporterTest : ApplicationTest() {
             try {
                 ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
 
-                val pdf = File(pdfFolder, "Chapter 1.pdf")
+                val pdf = File(pdfFolder, "PDF_EXPORT_TEST - Chapter 1.pdf")
                 Loader.loadPDF(pdf).use { assertEquals(595f * 2, it.getPage(0).mediaBox.height) }
                 assertFalse(File(chapterFolder.parentFile, "Chapter 1.pdf").exists())
 
                 val sourceName = pdfFolder.parentFile.name
                 assertTrue(updateMangaDownloadDir(mangaId, "PDF_EXPORT_TEST", sourceName, "PDF_RENAMED_TEST"))
-                assertTrue(File(pdfFolder.parentFile, "PDF_RENAMED_TEST/Chapter 1.pdf").exists())
+                assertTrue(File(pdfFolder.parentFile, "PDF_RENAMED_TEST/PDF_RENAMED_TEST - Chapter 1.pdf").exists())
                 assertTrue(updateMangaDownloadDir(mangaId, "PDF_RENAMED_TEST", sourceName, "PDF_EXPORT_TEST"))
 
                 pdf.delete()
@@ -170,14 +208,30 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertEquals(1, waitForJob(ChapterCheckQueue.addPdfs(listOf(chapterId, -1))).run { done - failed.size })
                 assertTrue(pdf.exists())
 
+                // previous versions had other names and made long pages narrower
+                val legacyPdf = File(pdfFolder, "Chapter 1.pdf")
+                PDDocument().use {
+                    it.addPage(PDPage().apply { userUnit = 2f })
+                    it.save(legacyPdf)
+                }
+                pdf.delete()
+                renameLegacyPdfs()
+                assertFalse(legacyPdf.exists())
+                assertTrue(ChapterPdfExporter.isOutdated(mangaId, chapterId))
+                val automaticJob = waitForJob(ChapterCheckQueue.addIncomplete().filter { it.mangaId == mangaId })
+                assertTrue(automaticJob.isAutomatic && !automaticJob.isRepair)
+                assertFalse(ChapterPdfExporter.isOutdated(mangaId, chapterId))
+                Loader.loadPDF(pdf).use { assertEquals(595f * 2, it.getPage(0).mediaBox.height) }
+                assertEquals(emptyList(), ChapterCheckQueue.addIncomplete().filter { it.mangaId == mangaId })
+
                 serverConfig.pdfDownloadsPath.value = dir.path
                 val otherFile = File(dir, "PDF_EXPORT_TEST/other.cbz")
                 otherFile.parentFile.mkdirs()
                 otherFile.createNewFile()
                 ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
-                assertTrue(File(dir, "PDF_EXPORT_TEST/Chapter 1.pdf").exists())
+                assertTrue(File(dir, "PDF_EXPORT_TEST/PDF_EXPORT_TEST - Chapter 1.pdf").exists())
                 assertTrue(updateMangaDownloadDir(mangaId, "PDF_EXPORT_TEST", sourceName, "PDF_RENAMED_TEST"))
-                assertTrue(File(dir, "PDF_RENAMED_TEST/Chapter 1.pdf").exists())
+                assertTrue(File(dir, "PDF_RENAMED_TEST/PDF_RENAMED_TEST - Chapter 1.pdf").exists())
                 assertContentEquals(arrayOf("other.cbz"), otherFile.parentFile.list())
                 assertTrue(updateMangaDownloadDir(mangaId, "PDF_RENAMED_TEST", sourceName, "PDF_EXPORT_TEST"))
                 assertFalse(File(dir, "PDF_RENAMED_TEST").exists())
@@ -312,9 +366,12 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 )
                 assertNotEquals(oldHash, getKoreaderHash())
 
+                // without a request of the user
                 image = image(Color.BLUE, 100, 200, "png")
                 isPage4Available = true
-                assertEquals(1 to 0, checkManga().result())
+                val automaticJob = waitForJob(ChapterCheckQueue.addIncomplete().filter { it.mangaId == mangaId })
+                assertTrue(automaticJob.isAutomatic)
+                assertEquals(1 to 0, automaticJob.result())
                 assertEquals(image.size, getCbzSizes()["004.png"])
                 assertEquals(4, getCbzSizes().size)
                 ZipFile

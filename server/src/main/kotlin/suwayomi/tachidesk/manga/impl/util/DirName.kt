@@ -12,12 +12,16 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inSubQuery
+import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
 import suwayomi.tachidesk.manga.impl.util.source.GetSource
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
+import suwayomi.tachidesk.manga.model.table.MangaUserTable
 import suwayomi.tachidesk.server.ApplicationDirs
 import suwayomi.tachidesk.server.serverConfig
 import uy.kohesive.injekt.injectLazy
@@ -60,6 +64,30 @@ private fun getChapterDirName(
             else -> title
         },
     )
+
+/** The title of the manga gets shortened if the name would be too long, the chapters must keep different names. */
+internal fun getPdfFileName(
+    mangaTitle: String,
+    title: String,
+    scanlator: String?,
+): String {
+    val scanlatorSuffix = if (scanlator.isNullOrBlank()) "" else " [${scanlator.trim()}]"
+    val chapterName = SafePath.buildValidFilename(title.trim() + scanlatorSuffix)
+    var shortTitle = mangaTitle.trim()
+    while (shortTitle.isNotEmpty() && "$shortTitle - $chapterName".toByteArray().size > MAX_PDF_NAME_BYTES) {
+        shortTitle = shortTitle.substring(0, shortTitle.offsetByCodePoints(shortTitle.length, -1)).trim()
+    }
+    val prefix = if (shortTitle.isEmpty()) "" else "$shortTitle - "
+    return SafePath.buildValidFilename(prefix + chapterName) + ".pdf"
+}
+
+private const val MAX_PDF_NAME_BYTES = 200
+
+/** The name that previous versions used */
+private fun getLegacyPdfFileName(
+    title: String,
+    scanlator: String?,
+): String = getChapterDirName(title, scanlator) + ".pdf"
 
 private suspend fun getChapterDir(
     mangaId: Int,
@@ -130,12 +158,20 @@ suspend fun getChapterPdfPath(
     mangaId: Int,
     title: String,
     scanlator: String?,
-): String = getPdfPath(getChapterDir(mangaId, title, scanlator)) + ".pdf"
+): String =
+    suspendTransaction {
+        val mangaTitle = MangaTable.selectAll().where { MangaTable.id eq mangaId }.first()[MangaTable.title]
+        getPdfPath(getMangaDir(mangaId)) + "/" + getPdfFileName(mangaTitle, title, scanlator)
+    }
 
 suspend fun getChapterPdfPath(
     mangaId: Int,
     chapterId: Int,
-): String = getPdfPath(getChapterDir(mangaId, chapterId)) + ".pdf"
+): String =
+    suspendTransaction {
+        val chapterEntry = ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first()
+        getChapterPdfPath(mangaId, chapterEntry[ChapterTable.name], chapterEntry[ChapterTable.scanlator])
+    }
 
 suspend fun getChapterCachePath(
     mangaId: Int,
@@ -222,29 +258,74 @@ suspend fun updateChapterDownloadDir(
     }
 }
 
+/** The current and the previous names of the PDFs of all chapters */
+private suspend fun getPdfFileNames(
+    mangaId: Int,
+    title: String,
+    newTitle: String,
+): List<Pair<String, String>> =
+    suspendTransaction {
+        ChapterTable
+            .select(ChapterTable.name, ChapterTable.scanlator)
+            .where { ChapterTable.manga eq mangaId }
+            .flatMap {
+                val name = it[ChapterTable.name]
+                val scanlator = it[ChapterTable.scanlator]
+                val newFileName = getPdfFileName(newTitle, name, scanlator)
+                listOf(
+                    getPdfFileName(title, name, scanlator) to newFileName,
+                    getLegacyPdfFileName(name, scanlator) to newFileName,
+                )
+            }.distinct()
+    }
+
 /** A custom folder can be shared with other sources and other files, so that only the PDFs of the manga are moved. */
 private suspend fun movePdfs(
     mangaId: Int,
+    title: String,
+    newTitle: String,
     currentDir: File,
     newDir: File,
 ) {
-    if (currentDir == newDir || !currentDir.exists()) {
+    if (!currentDir.exists()) {
         return
     }
 
-    val fileNames =
-        suspendTransaction {
-            ChapterTable
-                .selectAll()
-                .where { ChapterTable.manga eq mangaId }
-                .map { getChapterDirName(it[ChapterTable.name], it[ChapterTable.scanlator]) + ".pdf" }
-        }
     newDir.mkdirs()
-    fileNames.distinct().forEach { updateDir(File(currentDir, it).path, File(newDir, it).path) }
+    getPdfFileNames(mangaId, title, newTitle).forEach { (fileName, newFileName) ->
+        val newFile = File(newDir, newFileName)
+        if (!newFile.exists()) updateDir(File(currentDir, fileName).path, newFile.path)
+    }
 
-    // only deletes empty folders
-    currentDir.delete()
-    newDir.delete()
+    if (currentDir != newDir) {
+        // only deletes empty folders
+        currentDir.delete()
+        newDir.delete()
+    }
+}
+
+/** Previous versions saved the PDFs without the title of the manga in their name. */
+suspend fun renameLegacyPdfs() {
+    val mangas =
+        suspendTransaction {
+            MangaTable
+                .select(MangaTable.id, MangaTable.title, MangaTable.sourceReference)
+                .where {
+                    MangaTable.id inSubQuery ChapterTable.select(ChapterTable.manga).where { ChapterTable.isDownloaded eq true } or
+                        (MangaTable.id inSubQuery MangaUserTable.select(MangaUserTable.manga).where { MangaUserTable.inLibrary eq true })
+                }.map { Triple(it[MangaTable.id].value, it[MangaTable.title], it[MangaTable.sourceReference]) }
+        }
+    withIOContext {
+        mangas.groupBy { it.third }.forEach { (sourceId, sourceMangas) ->
+            val sourceName = GetSource.getSourceOrStub(sourceId).toString()
+            sourceMangas.forEach { (mangaId, title) ->
+                mutexByManga.getOrPut(mangaId) { Mutex() }.withLock {
+                    val dir = File(getMangaPdfDir(title, sourceName))
+                    movePdfs(mangaId, title, title, dir, dir)
+                }
+            }
+        }
+    }
 }
 
 /** return value says if rename/move was successful */
@@ -265,9 +346,11 @@ suspend fun updateMangaDownloadDir(
             val currentPdfDir = getMangaPdfDir(title, sourceName)
             val newPdfDir = getMangaPdfDir(newTitle, sourceName)
             if (serverConfig.pdfDownloadsPath.value.isBlank()) {
+                // also keeps the PDFs of chapters that do not exist anymore
                 updateDir(currentPdfDir, newPdfDir)
+                movePdfs(mangaId, title, newTitle, File(newPdfDir), File(newPdfDir))
             } else {
-                movePdfs(mangaId, File(currentPdfDir), File(newPdfDir))
+                movePdfs(mangaId, title, newTitle, File(currentPdfDir), File(newPdfDir))
             }
 
             updateDownloadDir(currentDownloadDir, newDownloadDir, currentCacheDir, newCacheDir)

@@ -208,6 +208,13 @@ class Downloader(
                     }
                 }
                 finishDownload(downloadLogger, download)
+                try {
+                    ChapterCheckQueue.addDownloaded(download.mangaId, download.chapterId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    downloadLogger.warn(e) { "failed to check the downloaded pages due to" }
+                }
             } catch (e: CancellationException) {
                 downloadLogger.debug { "Downloader was stopped" }
                 availableSourceDownloads.filter { it.state == Downloading }.forEach { it.state = Queued }
