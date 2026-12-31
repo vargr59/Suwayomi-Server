@@ -4,12 +4,14 @@ import eu.kanade.tachiyomi.source.local.metadata.COMIC_INFO_FILE
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.withContext
 import libcore.net.MimeUtils
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.jetbrains.exposed.v1.core.eq
@@ -19,6 +21,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.manga.impl.Page
 import suwayomi.tachidesk.manga.impl.chapter.getChapterDownloadReady
 import suwayomi.tachidesk.manga.impl.chapter.restoreChapterPageList
+import suwayomi.tachidesk.manga.impl.chapter.saveChapterPageList
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
 import suwayomi.tachidesk.manga.impl.util.KoreaderHelper
 import suwayomi.tachidesk.manga.impl.util.createComicInfoFile
@@ -33,6 +36,8 @@ import suwayomi.tachidesk.manga.model.table.MangaTable
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import eu.kanade.tachiyomi.source.model.Page as SourcePage
 
 sealed class FileType {
     data class RegularFile(
@@ -243,15 +248,25 @@ abstract class ChaptersFilesProvider<Type : FileType>(
 
     /**
      * Replaces the empty files of the download, for which the source did not send an image, with the images of the source.
+     * If the number of pages of the source changed, the whole download gets replaced.
      *
      * @param onPage gets the number of a missing page before it is fetched, and the number of pages
      * @return the number of replaced files
-     * @throws IOException if the source still has no image for a page, the other pages are replaced nevertheless
+     * @throws IOException if the source still has no image for a page, the other pages are replaced nevertheless unless
+     *  the number of pages changed
      */
     suspend fun repair(onPage: (page: Int, pageCount: Int) -> Unit): Int {
         val images = getImageFiles().filter { it.getName() != COMIC_INFO_FILE }.sortedBy { it.getName() }
         if (images.none { it.getSize() == 0L }) return 0
-        restoreChapterPageList(mangaId, chapterId, images.size)
+        val newPages = restoreChapterPageList(mangaId, chapterId, images.size)
+        if (newPages != null) {
+            // the source could have sent an incomplete list, no image must get lost
+            if (newPages.size < images.count { it.getSize() != 0L }) {
+                throw IOException("The download has ${images.size} pages but the source has ${newPages.size}")
+            }
+            replaceDownload(newPages, images.size, onPage)
+            return newPages.size
+        }
 
         var error: Exception? = null
         val missingPages = mutableListOf<Int>()
@@ -281,6 +296,48 @@ abstract class ChaptersFilesProvider<Type : FileType>(
         }
         return newImages.size
     }
+
+    /** The existing download only changes once all pages are there. */
+    private suspend fun replaceDownload(
+        pages: List<SourcePage>,
+        oldPageCount: Int,
+        onPage: (page: Int, pageCount: Int) -> Unit,
+    ) {
+        val folder = withContext(Dispatchers.IO) { Files.createTempDirectory("chapter-$chapterId-") }.toFile()
+        try {
+            pages.forEachIndexed { index, page ->
+                onPage(index + 1, pages.size)
+                try {
+                    Page.fetchPageImage(mangaId, page, pages.size, folder)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IOException(
+                        "The source has ${pages.size} pages instead of $oldPageCount, page ${index + 1} is missing: ${e.message}",
+                        e,
+                    )
+                }
+            }
+            createComicInfoFile(
+                folder.toPath(),
+                transaction { MangaTable.selectAll().where { MangaTable.id eq mangaId }.first() },
+                transaction { ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first() },
+            )
+
+            logger.info {
+                "Replacing the download of chapter $chapterId (manga $mangaId), it has ${pages.size} instead of $oldPageCount pages"
+            }
+            replaceDownload(folder)
+            saveChapterPageList(chapterId, pages)
+            saveKoreaderHash(getCbzKoreaderHash())
+            File(getChapterCachePath(mangaId, chapterId)).deleteRecursively()
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    /** @param newFolder has all files of the new download */
+    protected abstract suspend fun replaceDownload(newFolder: File)
 
     /** @param newImages the name and content of the new files by the name of the file they replace */
     protected abstract suspend fun replaceImages(newImages: Map<String, Pair<String, ByteArray>>)

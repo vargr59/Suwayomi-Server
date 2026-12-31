@@ -133,6 +133,19 @@ class ArchiveProvider(
         }
     }
 
+    override suspend fun replaceDownload(newFolder: File) {
+        val cbzFile = File(getChapterCbzPath(mangaId, chapterId))
+        withContext(Dispatchers.IO) {
+            val tempFile = File.createTempFile(cbzFile.name, ".tmp", cbzFile.parentFile)
+            try {
+                FolderProvider.writeArchive(newFolder, tempFile.outputStream().buffered())
+                Files.move(tempFile.toPath(), cbzFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                tempFile.delete()
+            }
+        }
+    }
+
     override suspend fun delete(): Boolean {
         val cbzFile = File(getChapterCbzPath(mangaId, chapterId))
         if (!cbzFile.exists()) {

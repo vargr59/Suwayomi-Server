@@ -31,7 +31,6 @@ import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.manga.model.table.PageTable
 import suwayomi.tachidesk.manga.model.table.toDataClass
-import java.io.IOException
 import kotlin.time.Duration.Companion.minutes
 
 /**
@@ -118,24 +117,40 @@ suspend fun refreshChapterPageList(
  * Fetches the page list of a downloaded chapter if the database does not have it, e.g. after a restore of a backup.
  * The state of the download does not change.
  *
- * @throws IOException if the pages of the source are not the ones of the download
+ * @return the pages of the source if their number is not the one of the download, the database does not change then
  */
 suspend fun restoreChapterPageList(
     mangaId: Int,
     chapterId: Int,
     downloadPageCount: Int,
-) {
+): List<Page>? {
     val mutex = mutexByChapterId.get(chapterId) { Mutex() }
-    mutex.withLock {
+    return mutex.withLock {
         val knownPageCount = transaction { PageTable.selectAll().where { PageTable.chapter eq chapterId }.count() }
-        if (knownPageCount == downloadPageCount.toLong()) return
+        if (knownPageCount == downloadPageCount.toLong()) return null
 
         val chapterEntry = transaction { ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first() }
         val pageList = fetchPageList(mangaId, chapterEntry)
-        if (pageList.size != downloadPageCount) {
-            throw IOException("The download has $downloadPageCount pages but the source has ${pageList.size}")
-        }
+        if (pageList.size != downloadPageCount) return pageList
         transaction { replacePageList(chapterId, pageList) }
+        null
+    }
+}
+
+/** Saves the pages of a download that was replaced. */
+suspend fun saveChapterPageList(
+    chapterId: Int,
+    pageList: List<Page>,
+) {
+    val mutex = mutexByChapterId.get(chapterId) { Mutex() }
+    mutex.withLock {
+        transaction {
+            replacePageList(chapterId, pageList)
+            ChapterTable.update({ ChapterTable.id eq chapterId }) {
+                it[pageCount] = pageList.size
+            }
+            clampLastPageReads(chapterId, pageList.size)
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 package suwayomi.tachidesk.manga.impl.download.fileProvider.impl
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
 import org.jetbrains.exposed.v1.core.eq
@@ -15,8 +17,10 @@ import suwayomi.tachidesk.server.ApplicationDirs
 import uy.kohesive.injekt.injectLazy
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
 import java.util.zip.Deflater
 
 private val applicationDirs: ApplicationDirs by injectLazy()
@@ -62,6 +66,29 @@ class FolderProvider(
             val (newName, bytes) = newImage
             File(chapterDir, newName).writeBytes(bytes)
             if (newName != oldName) File(chapterDir, oldName).delete()
+        }
+    }
+
+    override suspend fun replaceDownload(newFolder: File) {
+        val chapterDir = File(getChapterDownloadPath(mangaId, chapterId))
+        withContext(Dispatchers.IO) {
+            // the new folder can be on another disk, copying it can fail
+            val tempDir = File(chapterDir.parentFile, "${chapterDir.name}.new")
+            val oldDir = File(chapterDir.parentFile, "${chapterDir.name}.old")
+            try {
+                tempDir.deleteRecursively()
+                newFolder.copyRecursively(tempDir)
+                Files.move(chapterDir.toPath(), oldDir.toPath())
+                try {
+                    Files.move(tempDir.toPath(), chapterDir.toPath())
+                } catch (e: IOException) {
+                    Files.move(oldDir.toPath(), chapterDir.toPath())
+                    throw e
+                }
+                oldDir.deleteRecursively()
+            } finally {
+                tempDir.deleteRecursively()
+            }
         }
     }
 
@@ -131,7 +158,7 @@ class FolderProvider(
             return inputStream to archiveFile.length()
         }
 
-        private fun writeArchive(
+        internal fun writeArchive(
             chapterDir: File,
             outputStream: OutputStream,
         ) {
