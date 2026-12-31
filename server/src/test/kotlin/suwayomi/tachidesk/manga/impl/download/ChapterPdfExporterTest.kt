@@ -20,6 +20,8 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
 import org.apache.commons.compress.archivers.zip.ZipFile
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.pdmodel.PDDocument
@@ -341,6 +343,62 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 assertEquals(1 to 0, checkManga().result())
                 assertEquals(listOf("001.png", "002.png", "003.png", "004.png"), chapterFolder.list()?.sorted())
                 assertContentEquals(image, File(chapterFolder, "003.png").readBytes())
+
+                // the source has another page now, the download only gets replaced if all pages are there
+                val oldImage = image
+                image = image(Color.GREEN, 100, 200, "png")
+                coEvery { source.getImage(any()) } answers {
+                    imageResponse(if (firstArg<SourcePage>().index == 4 && !isPage4Available) ByteArray(0) else image)
+                }
+
+                fun setSourcePageCount(count: Int) =
+                    coEvery { source.getPageList(any()) } returns List(count) { SourcePage(it, "new$it", "new$it") }
+
+                fun getPageCounts() =
+                    transaction {
+                        ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first()[ChapterTable.pageCount] to
+                            PageTable.selectAll().where { PageTable.chapter eq chapterId }.count()
+                    }
+                File(chapterFolder, "002.png").writeBytes(ByteArray(0))
+                transaction { PageTable.deleteWhere { PageTable.chapter eq chapterId } }
+                setSourcePageCount(5)
+                isPage4Available = false
+                val failed = checkManga().failed.single()
+                assertEquals("The source has 5 pages instead of 4, page 5 is missing: ", failed.error.substringBefore(": ") + ": ")
+                assertEquals(listOf("001.png", "002.png", "003.png", "004.png"), chapterFolder.list()?.sorted())
+                assertContentEquals(oldImage, File(chapterFolder, "001.png").readBytes())
+                assertEquals(4 to 0L, getPageCounts())
+
+                setSourcePageCount(2)
+                assertEquals("The download has 4 pages but the source has 2", checkManga().failed.single().error)
+
+                setSourcePageCount(5)
+                isPage4Available = true
+                assertEquals(1 to 0, checkManga().result())
+                assertEquals(
+                    listOf("001.png", "002.png", "003.png", "004.png", "005.png", "ComicInfo.xml"),
+                    chapterFolder.list()?.sorted(),
+                )
+                assertContentEquals(image, File(chapterFolder, "001.png").readBytes())
+                assertContentEquals(arrayOf(chapterFolder.name), chapterFolder.parentFile.list())
+                assertEquals(5 to 5L, getPageCounts())
+                Loader.loadPDF(pdfFile).use { assertEquals(595f * 10, it.getPage(0).mediaBox.height) }
+
+                // the same for an archive
+                chapterFolder.deleteRecursively()
+                ZipArchiveOutputStream(cbzFile.outputStream()).use { zipOut ->
+                    listOf("001.png" to oldImage, "002.png" to ByteArray(0)).forEach { (name, bytes) ->
+                        zipOut.putArchiveEntry(ZipArchiveEntry(name))
+                        zipOut.write(bytes)
+                        zipOut.closeArchiveEntry()
+                    }
+                }
+                setSourcePageCount(3)
+                transaction { PageTable.deleteWhere { PageTable.chapter eq chapterId } }
+                assertEquals(1 to 0, checkManga().result())
+                assertEquals(List(3) { image.size }, getCbzSizes().values.toList())
+                assertContentEquals(arrayOf(cbzFile.name), cbzFile.parentFile.list())
+                assertEquals(3 to 3L, getPageCounts())
             } finally {
                 GetSource.unregisterSource(1L)
                 serverConfig.downloadAsCbz.value = isCbz

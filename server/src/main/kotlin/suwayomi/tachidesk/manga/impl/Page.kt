@@ -142,6 +142,19 @@ object Page {
         }
     }
 
+    /** Saves the image of a page of the source, regardless of the pages in the database and the download. */
+    suspend fun fetchPageImage(
+        mangaId: Int,
+        page: Page,
+        pageCount: Int,
+        folder: File,
+    ) {
+        val mangaEntry = transaction { MangaTable.selectAll().where { MangaTable.id eq mangaId }.first() }
+        val source = getSourceOrNull(mangaEntry[MangaTable.sourceReference])!! as HttpSource
+        getTrueImageUrl(page, source)
+        getImageResponse(folder.path, getPageName(page.index, pageCount)) { source.getImage(page) }.first.close()
+    }
+
     suspend fun getPageImageServe(
         userId: Int,
         mangaId: Int,
