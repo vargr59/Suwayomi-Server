@@ -10,6 +10,7 @@ package suwayomi.tachidesk.manga.controller
 import io.javalin.http.Context
 import io.javalin.http.HandlerType
 import io.javalin.http.HttpStatus
+import io.javalin.http.NotFoundResponse
 import kotlinx.serialization.json.Json
 import suwayomi.tachidesk.manga.impl.Chapter
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
@@ -20,6 +21,7 @@ import suwayomi.tachidesk.manga.impl.sync.KoreaderSyncService
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.future
 import suwayomi.tachidesk.server.JavalinSetup.getAttribute
+import suwayomi.tachidesk.server.serverConfig
 import suwayomi.tachidesk.server.settings.userConfig
 import suwayomi.tachidesk.server.settings.value
 import suwayomi.tachidesk.server.user.UserPermission
@@ -187,6 +189,7 @@ object MangaController {
             },
             behaviorOf = { ctx, mangaId, chapterIndex ->
                 val userId = ctx.getAttribute(Attribute.TachideskUser).requireUser()
+                requirePdfEnabled()
                 ctx.disableCompression()
                 ctx.future {
                     future { ChapterDownloadHelper.getPdfForDownload(userId, mangaId, chapterIndex) }
@@ -216,6 +219,7 @@ object MangaController {
             },
             behaviorOf = { ctx, chapterIds ->
                 ctx.requireDownloadPermission()
+                requirePdfEnabled()
                 ctx.json(ChapterCheckQueue.addPdfs(chapterIds.toIds()))
             },
             withResults = {
@@ -316,6 +320,10 @@ object MangaController {
                 json<ChapterCheckQueue.State>(HttpStatus.OK)
             },
         )
+
+    private fun requirePdfEnabled() {
+        if (!serverConfig.pdfEnabled.value) throw NotFoundResponse("PDFs are disabled")
+    }
 
     private fun Context.requireDownloadPermission() {
         val user = getAttribute(Attribute.TachideskUser)

@@ -71,7 +71,7 @@ object ChapterDownloadHelper {
     ): Boolean {
         val isDownloaded = provider(mangaId, chapterId).download().execute(download, scope, step)
 
-        if (isDownloaded && serverConfig.downloadAsPdf.value) {
+        if (isDownloaded && ChapterPdfExporter.isAutomatic) {
             try {
                 ChapterPdfExporter.export(mangaId, chapterId)
             } catch (e: CancellationException) {

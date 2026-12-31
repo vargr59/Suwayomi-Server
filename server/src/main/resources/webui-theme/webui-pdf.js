@@ -14,6 +14,7 @@
  *   creates missing PDFs on the server
  * - "PDF" and "Check" below "Downloads" in the navigation, show the queues of the PDF creations and of these checks
  * - a switch below "Save as CBZ archive" in the download settings
+ * The entries for PDFs are missing if the server has them disabled.
  * If the WebUI changes and an entry finds no place anymore, it is missing and everything else keeps working.
  */
 (() => {
@@ -243,7 +244,9 @@
         isPaused: false,
         getTexts: () => ({ title: texts.pdfTab, hint: texts.pdfEmptyHint, running: texts.creating, result: texts.created }),
     };
-    const TABS = [PDF_TAB, CHECK_TAB];
+    /** The server can have PDFs disabled, they are not offered until this is known */
+    let isPdfEnabled = false;
+    const getTabs = () => (isPdfEnabled ? [PDF_TAB, CHECK_TAB] : [CHECK_TAB]);
     const getTab = ({ isRepair }) => (isRepair ? CHECK_TAB : PDF_TAB);
     const getTabJobs = (tab) => jobs.filter(({ isRepair }) => isRepair === tab.isRepair);
     /** The jobs of this page, their progress and result are shown in the toast */
@@ -279,7 +282,7 @@
         }
 
         const progress = [];
-        TABS.forEach((tab) => {
+        getTabs().forEach((tab) => {
             const trackedJobs = getTabJobs(tab).filter(({ id, isStopping }) => trackedJobIds.has(id) && !isStopping);
             const job = trackedJobs.find(({ current }) => current) ?? trackedJobs.find(isActive);
             if (job) {
@@ -316,6 +319,7 @@
 
     const setState = (state) => {
         jobs = state.jobs;
+        isPdfEnabled = state.isPdfEnabled;
         CHECK_TAB.isPaused = state.isRepairPaused;
         PDF_TAB.isPaused = state.isPdfPaused;
         updateJobToast();
@@ -388,7 +392,16 @@
 
     // The page can be reloaded while the server is still busy
     const resumeProgress = async () => {
-        setState(await (await request('v1/check')).json());
+        for (let isLoaded = false; !isLoaded; ) {
+            try {
+                setState(await (await request('v1/check')).json());
+                isLoaded = true;
+            } catch {
+                // the user is not logged in yet, or the server is starting
+                await sleep(3000);
+            }
+        }
+        update();
         jobs.filter(isActive).forEach(({ id }) => trackedJobIds.add(id));
         if (trackedJobIds.size) {
             pollJobs();
@@ -402,7 +415,7 @@
      * The router of the WebUI only knows its own pages, so a queue is a panel above the current page.
      * It is open while the URL has its hash: "back" closes it, and so does every navigation of the WebUI.
      */
-    const getOpenTab = () => TABS.find(({ hash }) => window.location.hash === hash);
+    const getOpenTab = () => getTabs().find(({ hash }) => window.location.hash === hash);
     const getUrl = (hash) => `${window.location.pathname}${window.location.search}${hash}`;
     const openPanel = (tab) => {
         const openTab = getOpenTab();
@@ -661,7 +674,7 @@
             // the sidebar can be collapsed
             const look = [template, ...template.querySelectorAll('*')].map((element) => element.getAttribute('class')).join();
             let previous = downloads;
-            TABS.forEach((tab) => {
+            getTabs().forEach((tab) => {
                 previous = updateNavigationItem(tab, previous, template, look);
             });
         });
@@ -746,6 +759,10 @@
             return;
         }
 
+        if (!isPdfEnabled) {
+            return;
+        }
+
         const chapter = pressedChapter;
         const selectedChapters = chapter ? [] : getSelectedChapters(template);
         if (!chapter && !selectedChapters.length) {
@@ -791,7 +808,8 @@
     };
 
     const addSetting = () => {
-        if (!window.location.pathname.endsWith('/settings/download') || document.querySelector('[data-pdf-setting]')) {
+        const isDownloadSettings = window.location.pathname.endsWith('/settings/download');
+        if (!isPdfEnabled || !isDownloadSettings || document.querySelector('[data-pdf-setting]')) {
             return;
         }
 
