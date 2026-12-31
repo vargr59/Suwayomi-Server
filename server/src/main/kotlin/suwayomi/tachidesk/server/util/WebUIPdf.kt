@@ -7,7 +7,6 @@ package suwayomi.tachidesk.server.util
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import suwayomi.tachidesk.server.generated.BuildConfig
 import java.io.File
 
 /** Adds the PDF entries to the served copy of the official WebUI, the installed WebUI is not changed. */
@@ -23,7 +22,9 @@ object WebUIPdf {
         val script = WebUIPdf::class.java.getResource("/webui-theme/$SCRIPT")!!.readBytes()
         File(servedWebUI, SCRIPT).writeBytes(script)
 
-        val scriptTag = "<script src=\"./$SCRIPT?v=${BuildConfig.VERSION}\"></script>"
+        // the version is not enough, it is the same for all Docker images
+        val hash = script.contentHashCode().toUInt().toString(16)
+        val scriptTag = "<script src=\"./$SCRIPT?v=$hash\"></script>"
         indexHtml.writeText(indexHtml.readText().replaceFirst("</head>", "$scriptTag</head>"))
     }
 }
