@@ -67,13 +67,21 @@ sed -i -r "s/server.webUIUpdateCheckInterval = ([0-9]+|[a-zA-Z]+)( #)?/server.we
 # downloader
 sed -i -r "s/server.downloadAsCbz = ([0-9]+|[a-zA-Z]+)( #)?/server.downloadAsCbz = ${DOWNLOAD_AS_CBZ:-\1} #/" /home/suwayomi/.local/share/Tachidesk/server.conf
 sed -i -r "s/server.downloadAsPdf = ([0-9]+|[a-zA-Z]+)( #)?/server.downloadAsPdf = ${DOWNLOAD_AS_PDF:-\1} #/" /home/suwayomi/.local/share/Tachidesk/server.conf
-if [ -n "$PDF_DOWNLOADS_PATH" ]; then
-    # the setting is missing in the server.conf of earlier versions
-    if ! grep -q "^server.pdfDownloadsPath = " /home/suwayomi/.local/share/Tachidesk/server.conf; then
-        printf '\nserver.pdfDownloadsPath = ""\n' >> /home/suwayomi/.local/share/Tachidesk/server.conf
-    fi
-    sed -i -r "s|server.pdfDownloadsPath = \"(.*?)\"( #)?|server.pdfDownloadsPath = \"${PDF_DOWNLOADS_PATH}\" #|" /home/suwayomi/.local/share/Tachidesk/server.conf
+# PDFs are only offered if one of their variables is set, without the path a former one must not stay in the server.conf
+if [ -n "$PDF_DOWNLOADS_PATH" ] || [ "$DOWNLOAD_AS_PDF" = "true" ]; then
+    PDF_ENABLED="true"
+else
+    PDF_ENABLED="false"
 fi
+# the settings are missing in the server.conf of earlier versions
+if ! grep -q "^server.pdfEnabled = " /home/suwayomi/.local/share/Tachidesk/server.conf; then
+    printf '\nserver.pdfEnabled = true\n' >> /home/suwayomi/.local/share/Tachidesk/server.conf
+fi
+if ! grep -q "^server.pdfDownloadsPath = " /home/suwayomi/.local/share/Tachidesk/server.conf; then
+    printf '\nserver.pdfDownloadsPath = ""\n' >> /home/suwayomi/.local/share/Tachidesk/server.conf
+fi
+sed -i -r "s/server.pdfEnabled = ([0-9]+|[a-zA-Z]+)( #)?/server.pdfEnabled = ${PDF_ENABLED} #/" /home/suwayomi/.local/share/Tachidesk/server.conf
+sed -i -r "s|server.pdfDownloadsPath = \"(.*?)\"( #)?|server.pdfDownloadsPath = \"${PDF_DOWNLOADS_PATH}\" #|" /home/suwayomi/.local/share/Tachidesk/server.conf
 if [ -n "$DOWNLOAD_CONVERSIONS" ]; then
     perl -0777 -i -pe 's/server\.downloadConversions = ({[^#]*?}}?)/server.downloadConversions = $ENV{DOWNLOAD_CONVERSIONS}/gs' /home/suwayomi/.local/share/Tachidesk/server.conf
 fi

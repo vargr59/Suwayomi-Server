@@ -27,6 +27,7 @@ import suwayomi.tachidesk.manga.impl.util.getChapterCbzPath
 import suwayomi.tachidesk.manga.impl.util.getChapterDownloadPath
 import suwayomi.tachidesk.manga.impl.util.getChapterPdfPath
 import suwayomi.tachidesk.manga.impl.util.storage.ImageUtil
+import suwayomi.tachidesk.server.serverConfig
 import suwayomi.tachidesk.util.ConversionUtil
 import java.awt.Color
 import java.awt.image.BufferedImage
@@ -38,6 +39,10 @@ import java.nio.file.StandardCopyOption
 /** Saves a downloaded chapter as a PDF with a single, continuous page. */
 object ChapterPdfExporter {
     private val logger = KotlinLogging.logger {}
+
+    /** Whether PDFs get created without a request of the user */
+    val isAutomatic: Boolean
+        get() = serverConfig.pdfEnabled.value && serverConfig.downloadAsPdf.value
 
     private const val PAGE_WIDTH = 595f
 

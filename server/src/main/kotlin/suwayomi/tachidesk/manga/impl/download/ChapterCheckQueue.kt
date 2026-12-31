@@ -38,6 +38,7 @@ import kotlin.time.Duration.Companion.hours
  */
 object ChapterCheckQueue {
     data class State(
+        val isPdfEnabled: Boolean,
         val isRepairPaused: Boolean,
         val isPdfPaused: Boolean,
         val jobs: List<Job>,
@@ -103,7 +104,7 @@ object ChapterCheckQueue {
     val jobs: StateFlow<List<Job>> = jobsFlow.asStateFlow()
 
     val state: State
-        get() = State(repairWorker.isPaused, pdfWorker.isPaused, jobs.value)
+        get() = State(serverConfig.pdfEnabled.value, repairWorker.isPaused, pdfWorker.isPaused, jobs.value)
 
     /** Chapters by the id of their job, only accessed with the lock of this object */
     private val waitingChapters = mutableMapOf<Int, ArrayDeque<Chapter>>()
@@ -270,11 +271,11 @@ object ChapterCheckQueue {
                     update(jobId) { it.copy(current = CurrentChapter(chapter.name, page, pageCount)) }
                 }
             } catch (e: Exception) {
-                if (serverConfig.downloadAsPdf.value) ChapterPdfExporter.deletePartial(mangaId, chapter.id)
+                if (ChapterPdfExporter.isAutomatic) ChapterPdfExporter.deletePartial(mangaId, chapter.id)
                 throw e
             }
         update(jobId) { it.copy(current = CurrentChapter(chapter.name)) }
-        if (serverConfig.downloadAsPdf.value) ChapterPdfExporter.getOrCreate(mangaId, chapter.id)
+        if (ChapterPdfExporter.isAutomatic) ChapterPdfExporter.getOrCreate(mangaId, chapter.id)
         return repairedPages > 0
     }
 

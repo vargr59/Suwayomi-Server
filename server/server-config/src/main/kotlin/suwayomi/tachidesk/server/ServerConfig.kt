@@ -226,6 +226,15 @@ class ServerConfig(
     )
 
     // far away from the other numbers, so that new upstream settings can't take the same one
+    val pdfEnabled: MutableStateFlow<Boolean> by BooleanSetting(
+        protoNumber = 90003,
+        group = SettingGroup.DOWNLOADER,
+        privacySafe = true,
+        defaultValue = true,
+        excludeFromBackup = true,
+        description = "Offer to save chapters as PDF. If disabled, no PDFs get created and the WebUI does not show the PDF options",
+    )
+
     val downloadAsPdf: MutableStateFlow<Boolean> by BooleanSetting(
         protoNumber = 90001,
         group = SettingGroup.DOWNLOADER,

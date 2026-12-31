@@ -77,6 +77,7 @@ server.kcefEnabled = true
 ### Downloader
 ```
 server.downloadAsCbz = true
+server.pdfEnabled = true
 server.downloadAsPdf = true
 server.pdfDownloadsPath = ""
 server.downloadsPath = ""
@@ -87,6 +88,7 @@ server.autoDownloadIgnoreReUploads = false
 server.downloadConversions = {}
 ```
 - `server.downloadAsCbz = true` configures Suwayomi to automatically compress chapters into CBZ.
+- `server.pdfEnabled = true` controls if Suwayomi offers PDFs at all. If it is `false`, no PDFs get created and the WebUI does not show the PDF options. In the Docker image, this is `true` only if the variable `PDF_DOWNLOADS_PATH` is set or `DOWNLOAD_AS_PDF` is `true`.
 - `server.downloadAsPdf = true` configures Suwayomi to also save every downloaded chapter as a PDF with one continuous page, in the folder `mangas-pdf` of the downloads folder (`mangas-pdf/<source>/<manga>/<chapter>.pdf`). The PDF is kept when the downloaded chapter gets deleted.
 - `server.pdfDownloadsPath = ""` the path of an existing folder where the PDFs will be stored as `<path>/<manga>/<chapter>.pdf`, without a folder for the source. If the value is empty, the folder `mangas-pdf` of the downloads folder will be used. In Docker, mount the folder and set the environment variable `PDF_DOWNLOADS_PATH` to its path inside the container.
 - `server.downloadsPath = ""` the path where manga downloads will be stored, if the value is empty, the default directory `downloads` inside [the data directory](https://github.com/Suwayomi/Suwayomi-Server/wiki/The-Data-Directory) will be used. If you are on Windows the slashes `\` needs to be doubled(`\\`) or replaced with `/`

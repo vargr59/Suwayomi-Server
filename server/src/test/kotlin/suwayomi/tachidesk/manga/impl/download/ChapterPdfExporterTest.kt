@@ -185,7 +185,13 @@ class ChapterPdfExporterTest : ApplicationTest() {
                 serverConfig.downloadAsPdf.value = false
                 ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
                 assertFalse(pdf.exists())
+
+                serverConfig.downloadAsPdf.value = true
+                serverConfig.pdfEnabled.value = false
+                ChapterDownloadHelper.download(mangaId, chapterId, item, this) { _, _ -> }
+                assertFalse(pdf.exists())
             } finally {
+                serverConfig.pdfEnabled.value = true
                 serverConfig.downloadAsPdf.value = true
                 serverConfig.pdfDownloadsPath.value = ""
                 chapterFolder.parentFile.deleteRecursively()
