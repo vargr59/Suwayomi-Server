@@ -13,7 +13,8 @@
  * - "PDF" and "Check" below "Downloads" in the navigation, show the queues of the PDF creations and of the checks, with which the
  *   server fetches missing pages of downloaded chapters on its own
  * - a switch below "Save as CBZ archive" in the download settings
- * - "Find" next to the number of missing chapters of a manga, searches them in the other sources and downloads them from there
+ * - A red banner for manga whose source does not have all chapters, above the chapters of the manga and in the download queue. It
+ *   searches the missing ones in the other sources and downloads them from there
  * It also removes the thin lines between the pages of the reader.
  * The entries for PDFs are missing if the server has them disabled.
  * If the WebUI changes and an entry finds no place anymore, it is missing and everything else keeps working.
@@ -60,6 +61,7 @@
             settingFailed: 'Failed to save changes',
             findMissing: 'Find in other sources',
             missingTitle: 'Missing chapters',
+            missingBanner: 'Episodes are missing on this extension',
             missingNumbers: (numbers) => `Missing: ${numbers}`,
             searching: (done, count) => `Searching: ${done} / ${count} sources`,
             searched: (count) => `${count} sources searched`,
@@ -116,6 +118,7 @@
             settingFailed: "Échec de l'enregistrement des modifications",
             findMissing: 'Chercher ailleurs',
             missingTitle: 'Chapitres manquants',
+            missingBanner: 'Épisodes manquants sur cette extension',
             missingNumbers: (numbers) => `Manquants : ${numbers}`,
             searching: (done, count) => `Recherche : ${done} / ${count} sources`,
             searched: (count) => `${count} sources vérifiées`,
@@ -779,12 +782,19 @@
         #missing-chapters .missing-muted { opacity: .7 }
         #missing-chapters article { margin: 12px 0; padding: 14px; border-radius: 14px; background: rgba(128, 128, 128, .12) }
         #missing-chapters a { color: inherit; font-weight: 700 }
-        #missing-chapters button, [data-find-missing] { font: inherit; font-size: .875rem; font-weight: 600; color: inherit; cursor: pointer;
+        #missing-chapters button { font: inherit; font-size: .875rem; font-weight: 600; color: inherit; cursor: pointer;
             padding: 6px 12px; border-radius: 10px; border: 1px solid rgba(128, 128, 128, .4); background: none }
         #missing-chapters button:disabled { opacity: .5; cursor: default }
         #missing-chapters article button { margin-top: 8px }
         #missing-chapters footer { text-align: right }
-        [data-find-missing] { align-self: flex-start; margin-top: 4px }
+        :has(> .missing-banner[data-manga]) { flex-wrap: wrap }
+        .missing-banner { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px;
+            padding: 10px 14px; border-radius: 12px; background: #c62828; color: #fff; font-size: .875rem; overflow-wrap: anywhere }
+        .missing-banner[data-manga] { flex: 1 0 100%; margin: 8px 0 }
+        .missing-banner div { flex: 1 1 200px }
+        .missing-banner strong { display: block; font-size: 1rem }
+        .missing-banner button { font: inherit; font-weight: 700; color: #c62828; cursor: pointer; padding: 6px 14px; border: none;
+            border-radius: 10px; background: #fff }
     `;
     const SEARCHES_IN_PARALLEL = 4;
 
@@ -910,27 +920,104 @@
         }
     };
 
-    const addMissingButton = () => {
+    const createMissingBanner = (mangaId, title, numbers) => {
+        const banner = create('div', { className: 'missing-banner' }, [
+            create('div', {}, [
+                create('strong', { text: `⚠ ${texts.missingBanner}` }),
+                create('span', { text: `${title ? `${title} – ` : ''}${texts.missingNumbers(formatNumbers(numbers))}` }),
+            ]),
+            create('button', { text: texts.findMissing, onClick: () => findMissingChapters(mangaId) }),
+        ]);
+        banner.setAttribute('role', 'alert');
+        return banner;
+    };
+
+    /** The missing chapters of the open manga. The numbers of the WebUI are not used, they include chapters that a filter hides. */
+    let openManga = { key: '', numbers: [] };
+    const updateMangaBanner = () => {
         const mangaId = /\/manga\/(\d+)\/?$/.exec(window.location.pathname)?.[1];
-        const button = document.querySelector('[data-find-missing]');
-        // below the number of chapters is the number of missing ones, if there are any
-        const missing = mangaId && document.querySelector('#root h3.MuiTypography-h5 + p.MuiTypography-body2');
-        if (!missing) {
-            button?.remove();
+        const chapterCount = mangaId && document.querySelector('#root h3.MuiTypography-h5');
+        const key = chapterCount ? `${mangaId} ${chapterCount.textContent} ${texts.missingBanner}` : '';
+        if (key !== openManga.key) {
+            const manga = { key, numbers: [] };
+            openManga = manga;
+            if (key) {
+                request(`v1/manga/${mangaId}/missing`)
+                    .then((response) => response.json())
+                    .then(({ numbers }) => {
+                        manga.numbers = numbers;
+                        updateMangaBanner();
+                    })
+                    // for example without the permission to download
+                    .catch(() => {});
+            }
+        }
+
+        const banner = document.querySelector('.missing-banner[data-manga]');
+        const header = chapterCount?.parentElement.parentElement;
+        if (banner?.dataset.manga === key && banner.parentElement === header) {
             return;
         }
-        if (button?.parentElement === missing.parentElement) {
-            setText(button, texts.findMissing);
+        banner?.remove();
+        if (openManga.numbers.length) {
+            const newBanner = createMissingBanner(mangaId, '', openManga.numbers);
+            newBanner.dataset.manga = key;
+            header.append(newBanner);
+        }
+    };
+
+    const QUEUE_REFRESH_INTERVAL = 5000;
+    /** The missing chapters by the id of each manga that was in the download queue since the page is open */
+    const queuedMangas = new Map();
+    let queueTimeout;
+    const loadQueuedMangas = async () => {
+        const { downloadStatus } = await graphql('{ downloadStatus { queue { manga { id title } } } }');
+        const mangas = new Map(downloadStatus.queue.map(({ manga }) => [manga.id, manga.title]));
+        for (const [id, title] of mangas) {
+            if (!queuedMangas.has(id)) {
+                const { numbers } = await (await request(`v1/manga/${id}/missing`)).json();
+                queuedMangas.set(id, { title, numbers });
+            }
+        }
+    };
+    const updateQueueBanners = () => {
+        const isOpen = /\/downloads\/?$/.test(window.location.pathname);
+        const main = isOpen && document.querySelector('#root main');
+        let list = document.querySelector('#missing-queue');
+        if (!main) {
+            list?.remove();
+            if (!isOpen) {
+                queuedMangas.clear();
+            }
             return;
         }
 
-        button?.remove();
-        const newButton = create('button', {
-            text: texts.findMissing,
-            onClick: () => findMissingChapters(/\/manga\/(\d+)/.exec(window.location.pathname)[1]),
-        });
-        newButton.dataset.findMissing = '';
-        missing.parentElement.append(newButton);
+        if (!queueTimeout) {
+            queueTimeout = setTimeout(() => {
+                queueTimeout = undefined;
+                updateQueueBanners();
+            }, QUEUE_REFRESH_INTERVAL);
+            loadQueuedMangas()
+                .catch(() => {})
+                .then(updateQueueBanners);
+        }
+
+        const mangas = [...queuedMangas].filter(([, { numbers }]) => numbers.length);
+        const key = `${mangas.map(([id]) => id)} ${texts.missingBanner}`;
+        if (list?.dataset.key === key && list.parentElement === main) {
+            return;
+        }
+        list?.remove();
+        if (mangas.length) {
+            list = create(
+                'div',
+                {},
+                mangas.map(([id, { title, numbers }]) => createMissingBanner(id, title, numbers)),
+            );
+            list.id = 'missing-queue';
+            list.dataset.key = key;
+            main.prepend(list);
+        }
     };
 
     /*
@@ -1006,7 +1093,8 @@
         document.querySelectorAll('.MuiMenu-list').forEach(addMenuItem);
         addSetting();
         removePageLines();
-        addMissingButton();
+        updateMangaBanner();
+        updateQueueBanners();
         updateNavigation();
         if (panel || getOpenTab()) {
             updatePanel();
