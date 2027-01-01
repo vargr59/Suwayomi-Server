@@ -13,6 +13,7 @@
  * - "PDF" and "Check" below "Downloads" in the navigation, show the queues of the PDF creations and of the checks, with which the
  *   server fetches missing pages of downloaded chapters on its own
  * - a switch below "Save as CBZ archive" in the download settings
+ * - "Find" next to the number of missing chapters of a manga, searches them in the other sources and downloads them from there
  * It also removes the thin lines between the pages of the reader.
  * The entries for PDFs are missing if the server has them disabled.
  * If the WebUI changes and an entry finds no place anymore, it is missing and everything else keeps working.
@@ -57,6 +58,21 @@
             done: 'PDF saved',
             failed: 'Failed to create the PDF',
             settingFailed: 'Failed to save changes',
+            findMissing: 'Find in other sources',
+            missingTitle: 'Missing chapters',
+            missingNumbers: (numbers) => `Missing: ${numbers}`,
+            searching: (done, count) => `Searching: ${done} / ${count} sources`,
+            searched: (count) => `${count} sources searched`,
+            sourcesFailed: (names) => `No answer: ${names}`,
+            noSources: 'No other installed extension has this language.',
+            noMatches: 'No other source has these chapters.',
+            nothingMissing: 'No chapter is missing.',
+            downloadChapters: (count) => (count > 1 ? `Download ${count} chapters` : 'Download 1 chapter'),
+            downloadAdded: 'Added to the downloads',
+            covered: 'Already chosen in another source',
+            missingHint: 'The chapters are saved in the series of the other source, which gets added to the library.',
+            searchFailed: 'Failed to search the chapters',
+            close: 'Close',
         },
         fr: {
             save: 'Enregistrer en PDF',
@@ -98,6 +114,21 @@
             done: 'PDF enregistré',
             failed: 'Impossible de créer le PDF',
             settingFailed: "Échec de l'enregistrement des modifications",
+            findMissing: 'Chercher ailleurs',
+            missingTitle: 'Chapitres manquants',
+            missingNumbers: (numbers) => `Manquants : ${numbers}`,
+            searching: (done, count) => `Recherche : ${done} / ${count} sources`,
+            searched: (count) => `${count} sources vérifiées`,
+            sourcesFailed: (names) => `Sans réponse : ${names}`,
+            noSources: 'Aucune autre extension installée dans cette langue.',
+            noMatches: "Aucune autre source n'a ces chapitres.",
+            nothingMissing: 'Aucun chapitre ne manque.',
+            downloadChapters: (count) => (count > 1 ? `Télécharger ${count} chapitres` : 'Télécharger 1 chapitre'),
+            downloadAdded: 'Ajouté aux téléchargements',
+            covered: 'Déjà choisis dans une autre source',
+            missingHint: "Les chapitres sont rangés dans la série de l'autre source, qui est ajoutée à la bibliothèque.",
+            searchFailed: 'Impossible de chercher les chapitres',
+            close: 'Fermer',
         },
     };
     const PDF_ICON =
@@ -738,6 +769,170 @@
         });
     };
 
+    const MISSING_STYLE = `
+        #missing-chapters { box-sizing: border-box; width: min(640px, calc(100vw - 24px)); max-height: 85dvh; overflow: auto; padding: 20px;
+            border: 1px solid rgba(128, 128, 128, .3); border-radius: 20px }
+        #missing-chapters::backdrop { background: rgba(0, 0, 0, .6) }
+        #missing-chapters h2 { margin: 0 0 8px; font-size: 1.25rem }
+        #missing-chapters p { margin: 4px 0; font-size: .875rem; overflow-wrap: anywhere }
+        #missing-chapters p:empty { display: none }
+        #missing-chapters .missing-muted { opacity: .7 }
+        #missing-chapters article { margin: 12px 0; padding: 14px; border-radius: 14px; background: rgba(128, 128, 128, .12) }
+        #missing-chapters a { color: inherit; font-weight: 700 }
+        #missing-chapters button, [data-find-missing] { font: inherit; font-size: .875rem; font-weight: 600; color: inherit; cursor: pointer;
+            padding: 6px 12px; border-radius: 10px; border: 1px solid rgba(128, 128, 128, .4); background: none }
+        #missing-chapters button:disabled { opacity: .5; cursor: default }
+        #missing-chapters article button { margin-top: 8px }
+        #missing-chapters footer { text-align: right }
+        [data-find-missing] { align-self: flex-start; margin-top: 4px }
+    `;
+    const SEARCHES_IN_PARALLEL = 4;
+
+    /** For example "1-39, 41, 42.5" */
+    const formatNumbers = (numbers) => {
+        const ranges = [];
+        numbers.forEach((number) => {
+            const last = ranges.at(-1);
+            if (last && number === last[1] + 1) {
+                last[1] = number;
+            } else {
+                ranges.push([number, number]);
+            }
+        });
+        return ranges.map(([start, end]) => (start === end ? start : `${start}-${end}`)).join(', ');
+    };
+
+    const findMissingChapters = async (mangaId) => {
+        document.querySelector('#missing-chapters')?.remove();
+        const numbers = create('p');
+        const status = create('p', { className: 'missing-muted' });
+        const failedSources = create('p', { className: 'missing-muted' });
+        const list = create('div');
+        const dialog = create('dialog', {}, [
+            create('h2', { text: texts.missingTitle }),
+            numbers,
+            status,
+            list,
+            failedSources,
+            create('p', { className: 'missing-muted', text: texts.missingHint }),
+            create('footer', {}, [create('button', { text: texts.close, onClick: () => dialog.close() })]),
+        ]);
+        dialog.id = 'missing-chapters';
+        const { fontFamily, color, backgroundColor } = getComputedStyle(document.body);
+        Object.assign(dialog.style, { fontFamily, color, backgroundColor });
+        // a click next to the dialog
+        dialog.addEventListener('click', ({ target }) => target === dialog && dialog.close());
+        dialog.addEventListener('close', () => dialog.remove());
+        // "back" of the browser changes the page below
+        window.addEventListener('popstate', () => dialog.close(), { once: true });
+        document.body.append(dialog);
+        dialog.showModal();
+
+        // chapters that were chosen in one source are not offered by the others anymore
+        const chosenNumbers = new Set();
+        const rows = [];
+        const updateRows = () => rows.forEach((updateMissingRow) => updateMissingRow());
+
+        const addMatch = (source, match) => {
+            let isAdded = false;
+            const getChapters = () => match.chapters.filter(({ number }) => !chosenNumbers.has(number));
+            const link = create('a', { text: match.title });
+            link.href = new URL(`manga/${match.mangaId}`, document.baseURI);
+            link.target = '_blank';
+            const button = create('button', {
+                onClick: async () => {
+                    const chapters = getChapters();
+                    button.disabled = true;
+                    try {
+                        await request('v1/chapter/missing', {
+                            method: 'POST',
+                            body: new URLSearchParams({ chapterIds: chapters.map(({ id }) => id).join(',') }),
+                        });
+                        isAdded = true;
+                        chapters.forEach(({ number }) => chosenNumbers.add(number));
+                    } catch (e) {
+                        status.textContent = `${texts.searchFailed} (${e.message})`;
+                    }
+                    updateRows();
+                },
+            });
+            rows.push(() => {
+                const { length } = getChapters();
+                button.disabled = isAdded || !length;
+                button.textContent = isAdded ? texts.downloadAdded : length ? texts.downloadChapters(length) : texts.covered;
+            });
+            const row = create('article', {}, [
+                link,
+                create('p', { className: 'missing-muted', text: source.name }),
+                create('p', { text: formatNumbers(match.chapters.map(({ number }) => number)) }),
+                button,
+            ]);
+            row.dataset.count = match.chapters.length;
+            // the source with the most chapters first
+            const next = [...list.children].find(({ dataset }) => Number(dataset.count) < match.chapters.length);
+            list.insertBefore(row, next ?? null);
+            updateRows();
+        };
+
+        try {
+            const info = await (await request(`v1/manga/${mangaId}/missing`)).json();
+            if (!info.numbers.length || !info.sources.length) {
+                status.textContent = info.numbers.length ? texts.noSources : texts.nothingMissing;
+                return;
+            }
+
+            numbers.textContent = texts.missingNumbers(formatNumbers(info.numbers));
+            const waitingSources = [...info.sources];
+            const failedNames = [];
+            let doneCount = 0;
+            const showProgress = () => {
+                status.textContent = texts.searching(doneCount, info.sources.length);
+            };
+            showProgress();
+            const searchNext = async () => {
+                while (waitingSources.length && dialog.isConnected) {
+                    const source = waitingSources.shift();
+                    try {
+                        const matches = await (await request(`v1/manga/${mangaId}/missing/${source.id}`)).json();
+                        matches.forEach((match) => addMatch(source, match));
+                    } catch {
+                        failedNames.push(source.name);
+                        failedSources.textContent = texts.sourcesFailed(failedNames.join(', '));
+                    }
+                    doneCount++;
+                    showProgress();
+                }
+            };
+            await Promise.all(Array.from({ length: SEARCHES_IN_PARALLEL }, searchNext));
+            status.textContent = list.childElementCount ? texts.searched(doneCount) : texts.noMatches;
+        } catch (e) {
+            status.textContent = `${texts.searchFailed} (${e.message})`;
+        }
+    };
+
+    const addMissingButton = () => {
+        const mangaId = /\/manga\/(\d+)\/?$/.exec(window.location.pathname)?.[1];
+        const button = document.querySelector('[data-find-missing]');
+        // below the number of chapters is the number of missing ones, if there are any
+        const missing = mangaId && document.querySelector('#root h3.MuiTypography-h5 + p.MuiTypography-body2');
+        if (!missing) {
+            button?.remove();
+            return;
+        }
+        if (button?.parentElement === missing.parentElement) {
+            setText(button, texts.findMissing);
+            return;
+        }
+
+        button?.remove();
+        const newButton = create('button', {
+            text: texts.findMissing,
+            onClick: () => findMissingChapters(/\/manga\/(\d+)/.exec(window.location.pathname)[1]),
+        });
+        newButton.dataset.findMissing = '';
+        missing.parentElement.append(newButton);
+    };
+
     /*
      * On some screens the end of a page is not at the end of a pixel, so that the background shines through as a thin line before
      * the next page. The next page covers the end of the previous one instead.
@@ -811,6 +1006,7 @@
         document.querySelectorAll('.MuiMenu-list').forEach(addMenuItem);
         addSetting();
         removePageLines();
+        addMissingButton();
         updateNavigation();
         if (panel || getOpenTab()) {
             updatePanel();
@@ -818,7 +1014,7 @@
     };
 
     document.addEventListener('DOMContentLoaded', () => {
-        document.head.append(create('style', { text: READER_STYLE }));
+        document.head.append(create('style', { text: READER_STYLE + MISSING_STYLE }));
         // The WebUI does not always change the page when it changes the URL
         ['popstate', 'resize', 'click'].forEach((type) =>
             window.addEventListener(type, () => {

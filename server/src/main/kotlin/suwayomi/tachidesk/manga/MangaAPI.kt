@@ -27,12 +27,16 @@ object MangaAPI {
 
             get("{mangaId}/chapter/{chapterIndex}/page/{index}", MangaController.pageRetrieve)
             get("{mangaId}/chapter/{chapterIndex}/pdf", MangaController.downloadChapterPdf)
+
+            get("{mangaId}/missing", MangaController.missingChapters)
+            get("{mangaId}/missing/{sourceId}", MangaController.searchMissingChapters)
         }
 
         path("chapter") {
             get("{chapterId}/download", MangaController.downloadChapter)
             head("{chapterId}/download", MangaController.downloadChapter)
             post("pdf", MangaController.createChapterPdfs)
+            post("missing", MangaController.downloadMissingChapters)
         }
 
         path("check") {

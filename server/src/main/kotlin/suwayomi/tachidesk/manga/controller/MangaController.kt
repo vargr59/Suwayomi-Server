@@ -15,6 +15,7 @@ import kotlinx.serialization.json.Json
 import suwayomi.tachidesk.manga.impl.Chapter
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.impl.Manga
+import suwayomi.tachidesk.manga.impl.MissingChapters
 import suwayomi.tachidesk.manga.impl.Page
 import suwayomi.tachidesk.manga.impl.download.ChapterCheckQueue
 import suwayomi.tachidesk.manga.impl.sync.KoreaderSyncService
@@ -318,6 +319,67 @@ object MangaController {
             },
             withResults = {
                 json<ChapterCheckQueue.State>(HttpStatus.OK)
+            },
+        )
+
+    val missingChapters =
+        handler(
+            pathParam<Int>("mangaId"),
+            documentWith = {
+                withOperation {
+                    summary("Get the missing chapters of a manga")
+                    description("Get the numbers of the missing chapters and the sources that could have them.")
+                }
+            },
+            behaviorOf = { ctx, mangaId ->
+                ctx.requireDownloadPermission()
+                ctx.future {
+                    future { MissingChapters.getInfo(mangaId) }
+                        .thenApply { ctx.json(it) }
+                }
+            },
+            withResults = {
+                json<MissingChapters.Info>(HttpStatus.OK)
+            },
+        )
+
+    val searchMissingChapters =
+        handler(
+            pathParam<Int>("mangaId"),
+            pathParam<Long>("sourceId"),
+            documentWith = {
+                withOperation {
+                    summary("Search the missing chapters of a manga in another source")
+                }
+            },
+            behaviorOf = { ctx, mangaId, sourceId ->
+                ctx.requireDownloadPermission()
+                ctx.future {
+                    future { MissingChapters.search(mangaId, sourceId) }
+                        .thenApply { ctx.json(it) }
+                }
+            },
+            withResults = {
+                json<Array<MissingChapters.Match>>(HttpStatus.OK)
+            },
+        )
+
+    val downloadMissingChapters =
+        handler(
+            formParam<String>("chapterIds"),
+            documentWith = {
+                withOperation {
+                    summary("Download missing chapters from another source")
+                    description("Downloads the specified, comma separated chapters and adds their manga to the library.")
+                }
+            },
+            behaviorOf = { ctx, chapterIds ->
+                ctx.requireDownloadPermission()
+                MissingChapters.download(ctx.getAttribute(Attribute.TachideskUser).requireUser(), chapterIds.toIds())
+                ctx.status(HttpStatus.OK)
+            },
+            withResults = {
+                httpCode(HttpStatus.OK)
             },
         )
 
