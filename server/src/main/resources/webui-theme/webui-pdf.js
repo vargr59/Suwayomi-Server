@@ -14,7 +14,8 @@
  *   server fetches missing pages of downloaded chapters on its own
  * - a switch below "Save as CBZ archive" in the download settings
  * - the error of a failed download in the download queue opens a dialog with its message
- * It also removes the thin lines between the pages of the reader.
+ * It also removes the thin lines between the pages of the reader and hides the page counter overlay.
+ * When the library search shows no results, it queries the server with case-insensitive matching.
  * The entries for PDFs are missing if the server has them disabled.
  * If the WebUI changes and an entry finds no place anymore, it is missing and everything else keeps working.
  */
@@ -767,6 +768,65 @@
         });
     };
 
+    const hidePageNumbers = () => {
+        if (!/\/manga\/\d+\/chapter\//.test(window.location.pathname)) return;
+        document.querySelectorAll('p.MuiTypography-root').forEach((p) => {
+            if ('pageNumHidden' in p.dataset) return;
+            if (/^\d+\/\d+$/.test(p.textContent.trim())) {
+                const stack = p.parentElement?.parentElement;
+                if (stack?.classList.contains('MuiStack-root') && getComputedStyle(stack).position === 'fixed') {
+                    p.style.display = 'none';
+                    p.dataset.pageNumHidden = '';
+                }
+            }
+        });
+    };
+
+    let searchFixQuery = '';
+    let searchFixPending = false;
+    const fixLibrarySearch = () => {
+        const params = new URLSearchParams(window.location.search);
+        const query = params.get('query')?.trim();
+        if (!window.location.pathname.startsWith('/library') || !query || query !== searchFixQuery) {
+            document.querySelectorAll('[data-search-fix]').forEach((el) => el.remove());
+            searchFixQuery = '';
+        }
+        if (!query || !window.location.pathname.startsWith('/library')) return;
+        if (searchFixQuery === query || searchFixPending || document.querySelector('[data-search-fix]')) return;
+        if (document.querySelector('#root a[href^="/manga/"]')) return;
+        if (!document.querySelector('#root a[href^="/sources/all/search"]')) return;
+
+        searchFixPending = true;
+        searchFixQuery = query;
+        graphql(
+            'query($f: String!) { mangas(condition: { inLibrary: true }, filter: { title: { likeInsensitive: $f } }) { nodes { id title } } }',
+            { f: `%${query}%` },
+        )
+            .then(({ mangas }) => {
+                if (!mangas.nodes.length || document.querySelector('[data-search-fix]')) return;
+                const box = create('div');
+                box.dataset.searchFix = '';
+                box.style.cssText = 'padding:24px;text-align:center';
+                mangas.nodes.forEach((manga) => {
+                    const link = create('a', { text: manga.title });
+                    link.href = `/manga/${manga.id}`;
+                    link.style.cssText =
+                        'display:inline-block;padding:10px 18px;margin:6px;border-radius:10px;' +
+                        'background:rgba(128,128,128,.2);color:inherit;text-decoration:none;font-weight:600;font-size:1rem';
+                    box.append(link);
+                });
+                const globalLink = document.querySelector('#root a[href^="/sources/all/search"]');
+                const target = globalLink?.closest('div');
+                if (target) {
+                    target.prepend(box);
+                }
+            })
+            .catch((e) => console.error('webui-pdf: search', e))
+            .finally(() => {
+                searchFixPending = false;
+            });
+    };
+
     const addSetting = () => {
         const isDownloadSettings = window.location.pathname.endsWith('/settings/download');
         if (!isPdfEnabled || !isDownloadSettings || document.querySelector('[data-pdf-setting]')) {
@@ -957,6 +1017,8 @@
         addSetting();
         markDownloadErrors();
         removePageLines();
+        hidePageNumbers();
+        fixLibrarySearch();
         updateNavigation();
         if (panel || getOpenTab()) {
             updatePanel();
