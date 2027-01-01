@@ -52,6 +52,13 @@ class Downloader(
 ) {
     companion object {
         private const val MAX_RETRIES = 3
+        private const val MAX_CAUSES = 5
+
+        /** The type and the causes are needed to find the reason, a message alone can be as short as "timeout" */
+        internal fun getErrorMessage(e: Throwable): String =
+            generateSequence(e) { it.cause }
+                .take(MAX_CAUSES)
+                .joinToString("\nCaused by: ")
     }
 
     private val logger = KotlinLogging.logger("${Downloader::class.java.name} source($sourceId)")
@@ -234,7 +241,7 @@ class Downloader(
             } catch (e: Exception) {
                 downloadLogger.warn(e) { "failed due to" }
                 download.tries++
-                download.errorMessage = e.message ?: e::class.simpleName
+                download.errorMessage = getErrorMessage(e)
                 download.state = Queued
                 if (download.tries >= MAX_RETRIES) {
                     download.state = Error

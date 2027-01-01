@@ -13,6 +13,7 @@
  * - "PDF" and "Check" below "Downloads" in the navigation, show the queues of the PDF creations and of the checks, with which the
  *   server fetches missing pages of downloaded chapters on its own
  * - a switch below "Save as CBZ archive" in the download settings
+ * - the error of a failed download in the download queue opens a dialog with its message
  * It also removes the thin lines between the pages of the reader.
  * The entries for PDFs are missing if the server has them disabled.
  * If the WebUI changes and an entry finds no place anymore, it is missing and everything else keeps working.
@@ -57,6 +58,13 @@
             done: 'PDF saved',
             failed: 'Failed to create the PDF',
             settingFailed: 'Failed to save changes',
+            downloadError: 'Download error',
+            showDownloadError: 'Show the error',
+            attempts: (count) => `Attempts: ${count}`,
+            noDownloadError: 'The server has no error message for this download anymore.',
+            copy: 'Copy',
+            copied: 'Copied',
+            close: 'Close',
         },
         fr: {
             save: 'Enregistrer en PDF',
@@ -98,6 +106,13 @@
             done: 'PDF enregistré',
             failed: 'Impossible de créer le PDF',
             settingFailed: "Échec de l'enregistrement des modifications",
+            downloadError: 'Erreur de téléchargement',
+            showDownloadError: "Afficher l'erreur",
+            attempts: (count) => `Tentatives : ${count}`,
+            noDownloadError: "Le serveur n'a plus de message d'erreur pour ce téléchargement.",
+            copy: 'Copier',
+            copied: 'Copié',
+            close: 'Fermer',
         },
     };
     const PDF_ICON =
@@ -798,6 +813,136 @@
             .catch(() => row.remove());
     };
 
+    /*
+     * The download queue only shows that a download failed. Its rows are links to the series and can be dragged, so presses of the
+     * error must not reach them.
+     */
+    const DOWNLOAD_ERROR_STYLE = `
+        [data-download-error] { cursor: pointer; text-decoration: underline; color: #f87171; padding: 8px }
+        #download-error { width: min(600px, calc(100vw - 32px)); box-sizing: border-box; padding: 20px; border-radius: 14px;
+            border: 1px solid rgba(128, 128, 128, .4) }
+        #download-error::backdrop { background: rgba(0, 0, 0, .6) }
+        #download-error h2 { margin: 0 0 8px; font-size: 1.25rem }
+        #download-error p { margin: 4px 0; font-size: .875rem; overflow-wrap: anywhere }
+        #download-error pre { max-height: 50vh; margin: 12px 0; padding: 12px; overflow: auto; border-radius: 10px;
+            background: rgba(128, 128, 128, .15); font-size: .8125rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text }
+        #download-error div { display: flex; justify-content: flex-end; gap: 8px }
+        #download-error button { font: inherit; font-size: .875rem; font-weight: 600; color: inherit; cursor: pointer; padding: 8px 14px;
+            border-radius: 10px; border: 1px solid rgba(128, 128, 128, .4); background: none }
+    `;
+
+    /** The download is only known to the React component of its row */
+    const getDownload = (element) => {
+        const fiberKey = Object.keys(element).find((key) => key.startsWith('__reactFiber$'));
+        for (let fiber = element[fiberKey]; fiber; fiber = fiber.return) {
+            const item = fiber.memoizedProps?.item;
+            if (item?.chapter && item.state) {
+                return item;
+            }
+        }
+        return null;
+    };
+
+    // The clipboard API is missing without HTTPS
+    const copyText = async (element) => {
+        if (navigator.clipboard) {
+            await navigator.clipboard.writeText(element.textContent);
+            return;
+        }
+        window.getSelection().selectAllChildren(element);
+        if (!document.execCommand('copy')) {
+            throw new Error('copy');
+        }
+    };
+
+    const showDownloadError = async ({ chapter, manga }) => {
+        let download;
+        try {
+            const { downloadStatus } = await graphql(
+                '{ downloadStatus { queue { errorMessage tries chapter { id name } manga { title source { displayName } } } } }',
+            );
+            download = downloadStatus.queue.find((item) => item.chapter.id === chapter.id);
+        } catch (e) {
+            showToast(`${texts.downloadError} (${e.message})`, 6000);
+            return;
+        }
+
+        const title = create('h2', { text: texts.downloadError });
+        title.id = 'download-error-title';
+        const name = [download?.manga.source?.displayName, manga.title, chapter.name].filter(Boolean).join(' – ');
+        const message = create('pre', { text: download?.errorMessage ?? texts.noDownloadError });
+        const copy = create('button', {
+            text: texts.copy,
+            onClick: () =>
+                copyText(message)
+                    .then(() => setText(copy, texts.copied))
+                    .catch(() => window.getSelection().selectAllChildren(message)),
+        });
+        const dialog = create('dialog', {}, [
+            title,
+            create('p', { text: name }),
+            ...(download ? [create('p', { text: texts.attempts(download.tries) })] : []),
+            message,
+            create('div', {}, [copy, create('button', { text: texts.close, onClick: () => dialog.close() })]),
+        ]);
+        dialog.id = 'download-error';
+        dialog.setAttribute('aria-labelledby', title.id);
+        const { backgroundColor, fontFamily, color } = getComputedStyle(document.body);
+        Object.assign(dialog.style, { backgroundColor, fontFamily, color });
+        dialog.addEventListener('close', () => dialog.remove());
+        // a click next to the dialog
+        dialog.addEventListener('click', ({ target, clientX, clientY }) => {
+            const { left, right, top, bottom } = dialog.getBoundingClientRect();
+            if (target === dialog && (clientX < left || clientX > right || clientY < top || clientY > bottom)) {
+                dialog.close();
+            }
+        });
+        document.body.append(dialog);
+        dialog.showModal();
+    };
+
+    const markDownloadErrors = () => {
+        if (!window.location.pathname.endsWith('/downloads')) {
+            return;
+        }
+        document.querySelectorAll('#root a.MuiCardActionArea-root').forEach((row) => {
+            // The first text is the name of the chapter, the second one the state. Only failed downloads have a button to retry them,
+            // next to the ones to drag and to remove them. The state in the React component can be outdated.
+            const label = row.querySelectorAll('.MuiTypography-caption')[1];
+            const isError = !!label && row.querySelectorAll('button').length > 2;
+            row.querySelectorAll('[data-download-error]').forEach((element) => {
+                if (element !== label || !isError) {
+                    ['data-download-error', 'role', 'tabindex', 'title'].forEach((name) => element.removeAttribute(name));
+                }
+            });
+            if (isError && !('downloadError' in label.dataset)) {
+                label.dataset.downloadError = '';
+                label.setAttribute('role', 'button');
+                label.tabIndex = 0;
+                label.title = texts.showDownloadError;
+            }
+        });
+    };
+
+    const handleDownloadError = (event) => {
+        const label = event.target.closest?.('[data-download-error]');
+        if (!label || (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ')) {
+            return;
+        }
+        event.stopPropagation();
+        if (event.type !== 'click' && event.type !== 'keydown') {
+            return;
+        }
+        event.preventDefault();
+        const download = getDownload(label);
+        if (download) {
+            showDownloadError(download);
+        }
+    };
+    ['pointerdown', 'mousedown', 'touchstart', 'keydown', 'click'].forEach((type) =>
+        window.addEventListener(type, handleDownloadError, { capture: true, passive: false }),
+    );
+
     const loadLanguage = async () => {
         const { metas } = await graphql('{ metas(condition: { key: "webUI_locale" }) { nodes { value } } }');
         const locale = metas.nodes[0]?.value;
@@ -810,6 +955,7 @@
     const update = () => {
         document.querySelectorAll('.MuiMenu-list').forEach(addMenuItem);
         addSetting();
+        markDownloadErrors();
         removePageLines();
         updateNavigation();
         if (panel || getOpenTab()) {
@@ -818,7 +964,7 @@
     };
 
     document.addEventListener('DOMContentLoaded', () => {
-        document.head.append(create('style', { text: READER_STYLE }));
+        document.head.append(create('style', { text: READER_STYLE + DOWNLOAD_ERROR_STYLE }));
         // The WebUI does not always change the page when it changes the URL
         ['popstate', 'resize', 'click'].forEach((type) =>
             window.addEventListener(type, () => {
