@@ -29,6 +29,7 @@ import suwayomi.tachidesk.graphql.queries.filter.BooleanFilter
 import suwayomi.tachidesk.graphql.queries.filter.ComparableScalarFilter
 import suwayomi.tachidesk.graphql.queries.filter.Filter
 import suwayomi.tachidesk.graphql.queries.filter.HasGetOp
+import suwayomi.tachidesk.graphql.queries.filter.ILikeEscapeOp
 import suwayomi.tachidesk.graphql.queries.filter.IntFilter
 import suwayomi.tachidesk.graphql.queries.filter.LongFilter
 import suwayomi.tachidesk.graphql.queries.filter.OpAnd
@@ -132,7 +133,7 @@ class MangaQuery {
             opAnd.eq(id, MangaTable.id)
             opAnd.eq(sourceId, MangaTable.sourceReference)
             opAnd.eq(url, MangaTable.url)
-            opAnd.eq(title, MangaTable.title)
+            title?.let { opAnd.andWhere(it) { ILikeEscapeOp.iLike(MangaTable.title, "%$it%") } }
             opAnd.eq(thumbnailUrl, MangaTable.thumbnail_url)
             opAnd.eq(initialized, MangaTable.initialized)
             opAnd.eq(artist, MangaTable.artist)

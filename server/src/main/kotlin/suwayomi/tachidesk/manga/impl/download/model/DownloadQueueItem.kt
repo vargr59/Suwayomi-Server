@@ -19,6 +19,8 @@ class DownloadQueueItem(
     var progress: Float = 0f,
     var tries: Int = 0,
     var errorMessage: String? = null,
+    var nextRetryAt: Long = 0,
+    var fallbackAttempted: Boolean = false,
 ) {
     override fun toString(): String =
         "$mangaId - $chapterId | state= $state, tries= $tries, progress= $progress, errorMessage= $errorMessage"

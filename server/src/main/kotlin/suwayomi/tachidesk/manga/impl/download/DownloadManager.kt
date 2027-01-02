@@ -35,6 +35,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.graphql.types.ChapterDownloadReorder
 import suwayomi.tachidesk.manga.impl.download.model.DownloadChapter
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
+import suwayomi.tachidesk.manga.impl.download.model.DownloadState
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Error
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Queued
 import suwayomi.tachidesk.manga.impl.download.model.DownloadStatus
@@ -48,6 +49,7 @@ import suwayomi.tachidesk.manga.model.dataclass.MangaDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
+import suwayomi.tachidesk.manga.model.table.MangaUserTable
 import suwayomi.tachidesk.manga.model.table.toDataClass
 import suwayomi.tachidesk.server.serverConfig
 import uy.kohesive.injekt.Injekt
@@ -101,8 +103,16 @@ object DownloadManager {
             logger.debug { "restoreAndResumeDownloads: Restore download queue..." }
             enqueue(loadDownloadQueue())
 
+            downloadQueue.forEach { download ->
+                if (download.state == Error || download.state == DownloadState.Downloading) {
+                    download.state = Queued
+                    download.nextRetryAt = 0
+                    logger.debug { "Reset download ${download.chapterId} to Queued for retry after restart" }
+                }
+            }
+
             if (downloadQueue.size > 0) {
-                logger.info { "restoreAndResumeDownloads: Restored download queue, starting downloads..." }
+                logger.info { "restoreAndResumeDownloads: Restored download queue with ${downloadQueue.size} items, starting downloads..." }
             }
         }
     }
@@ -295,8 +305,58 @@ object DownloadManager {
                 notifier = ::handleDownloadUpdate,
                 onComplete = ::refreshDownloaders,
                 onDownloadFinished = ::triggerSaveDownloadQueue,
+                onRetriesExhausted = ::handleRetriesExhausted,
             )
         }
+
+    private fun handleRetriesExhausted(download: DownloadQueueItem) {
+        if (download.fallbackAttempted) return
+        download.fallbackAttempted = true
+
+        val failedChaptersForManga =
+            downloadQueue
+                .filter { it.mangaId == download.mangaId && it.state == Error }
+                .map { it.chapterId }
+
+        if (failedChaptersForManga.isEmpty()) return
+
+        scope.launch {
+            logger.info { "Attempting source fallback for manga ${download.mangaId} (${failedChaptersForManga.size} failed chapters)" }
+
+            try {
+                val fallback = DownloadSourceFallback.findAlternativeSource(
+                    mangaId = download.mangaId,
+                    failedSourceId = download.sourceId,
+                    failedChapterIds = failedChaptersForManga,
+                ) ?: return@launch
+
+                logger.info { "Found alternative source ${fallback.newSourceId} for manga ${download.mangaId}" }
+
+                val userIds = transaction {
+                    MangaUserTable
+                        .select(MangaUserTable.user)
+                        .where {
+                            (MangaUserTable.manga eq download.mangaId) and
+                                (MangaUserTable.inLibrary eq true)
+                        }.map { it[MangaUserTable.user].value }
+                }
+
+                for (userId in userIds) {
+                    DownloadSourceFallback.migrateLibraryEntry(userId, download.mangaId, fallback.newMangaId)
+                    for ((oldChapterId, newChapterId) in fallback.chapterMapping) {
+                        DownloadSourceFallback.transferReadProgress(userId, oldChapterId, newChapterId)
+                    }
+                }
+
+                dequeue(failedChaptersForManga)
+                enqueue(fallback.chapterMapping.values.toList())
+
+                logger.info { "Successfully migrated manga ${download.mangaId} to ${fallback.newMangaId} and re-queued ${fallback.chapterMapping.size} chapters" }
+            } catch (e: Exception) {
+                logger.warn(e) { "Source fallback failed for manga ${download.mangaId}" }
+            }
+        }
+    }
 
     /**
      * Marks the given chapters as download-requested for [userId] and returns the chapter ids

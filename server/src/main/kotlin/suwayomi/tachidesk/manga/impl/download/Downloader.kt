@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -41,6 +42,7 @@ import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.STOPPED
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.min
 
 class Downloader(
     private val scope: CoroutineScope,
@@ -49,16 +51,29 @@ class Downloader(
     private val notifier: (immediate: Boolean, download: DownloadUpdate?) -> Unit,
     private val onComplete: () -> Unit,
     private val onDownloadFinished: () -> Unit,
+    private val onRetriesExhausted: (download: DownloadQueueItem) -> Unit = {},
 ) {
     companion object {
-        private const val MAX_RETRIES = 3
+        private const val MAX_RETRIES = 10
         private const val MAX_CAUSES = 5
+        private const val INITIAL_BACKOFF_MS = 5_000L
+        private const val MAX_BACKOFF_MS = 300_000L
+
+        fun getBackoffDelay(tries: Int): Long {
+            val delay = INITIAL_BACKOFF_MS * (1L shl min(tries, 6))
+            return min(delay, MAX_BACKOFF_MS)
+        }
 
         /** The type and the causes are needed to find the reason, a message alone can be as short as "timeout" */
         internal fun getErrorMessage(e: Throwable): String =
             generateSequence(e) { it.cause }
                 .take(MAX_CAUSES)
                 .joinToString("\nCaused by: ")
+
+        internal fun isPermanentError(e: Throwable): Boolean =
+            e is EmptyChapterException ||
+                e.message?.contains("404") == true ||
+                e.message?.contains("Not Found") == true
     }
 
     private val logger = KotlinLogging.logger("${Downloader::class.java.name} source($sourceId)")
@@ -148,10 +163,26 @@ class Downloader(
 
     private suspend fun run() {
         while (downloadQueue.isNotEmpty() && currentCoroutineContext().isActive) {
+            val now = System.currentTimeMillis()
             val download =
                 availableSourceDownloads.firstOrNull {
-                    (it.state == Queued || it.state == Finished || (it.state == Error && it.tries < MAX_RETRIES))
-                } ?: break
+                    (it.state == Queued && it.nextRetryAt <= now) ||
+                        it.state == Finished ||
+                        (it.state == Error && it.tries < MAX_RETRIES && it.nextRetryAt <= now)
+                }
+
+            if (download == null) {
+                val nextRetry = availableSourceDownloads
+                    .filter { (it.state == Queued || it.state == Error) && it.nextRetryAt > now && it.tries < MAX_RETRIES }
+                    .minByOrNull { it.nextRetryAt }
+                if (nextRetry != null) {
+                    val waitTime = nextRetry.nextRetryAt - now
+                    logger.debug { "Waiting ${waitTime}ms before retrying (attempt ${nextRetry.tries + 1}/$MAX_RETRIES)" }
+                    delay(waitTime)
+                    continue
+                }
+                break
+            }
 
             val logContext = "${logger.name} - downloadChapter($download))"
             val downloadLogger = KotlinLogging.logger(logContext)
@@ -162,11 +193,8 @@ class Downloader(
                 continue
             }
 
-            downloadLogger.debug { "start" }
+            downloadLogger.debug { "start (attempt ${download.tries + 1}/$MAX_RETRIES)" }
 
-            // handle cases were the downloader was stopped before the finished download could be removed from the queue
-            // otherwise, it will create an endless loop, due to never removing the finished chapter and thinking that the
-            // current download chapter was moved down in the queue
             if (download.state == Finished) {
                 finishDownload(downloadLogger, download)
                 break
@@ -190,7 +218,6 @@ class Downloader(
                 }
                 download.state = Finished
                 transaction {
-                    // Mark it as downloaded for those who requested it
                     val requestingUserIds =
                         ChapterUserTable
                             .select(ChapterUserTable.user)
@@ -239,13 +266,24 @@ class Downloader(
                 download.state = Error
                 notify(false, ERROR, download)
             } catch (e: Exception) {
-                downloadLogger.warn(e) { "failed due to" }
+                downloadLogger.warn(e) { "failed due to (attempt ${download.tries + 1}/$MAX_RETRIES)" }
                 download.tries++
                 download.errorMessage = getErrorMessage(e)
-                download.state = Queued
-                if (download.tries >= MAX_RETRIES) {
+
+                if (isPermanentError(e)) {
+                    download.tries = MAX_RETRIES
                     download.state = Error
                     notify(false, ERROR, download)
+                } else if (download.tries >= MAX_RETRIES) {
+                    download.state = Error
+                    downloadLogger.info { "All $MAX_RETRIES retries exhausted for chapter ${download.chapterId}" }
+                    notify(false, ERROR, download)
+                    onRetriesExhausted(download)
+                } else {
+                    val backoff = getBackoffDelay(download.tries)
+                    download.nextRetryAt = System.currentTimeMillis() + backoff
+                    download.state = Queued
+                    downloadLogger.info { "Will retry in ${backoff / 1000}s (attempt ${download.tries}/$MAX_RETRIES)" }
                 }
             }
         }
