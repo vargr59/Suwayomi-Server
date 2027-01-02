@@ -115,7 +115,8 @@ class Downloader(
     ) {
         notify(immediate, type, download)
         currentCoroutineContext().ensureActive()
-        if (download != null && download != availableSourceDownloads.firstOrNull { it.state != Error }) {
+        val now = System.currentTimeMillis()
+        if (download != null && download != availableSourceDownloads.firstOrNull { it.state != Error && (it.state != Queued || it.nextRetryAt <= now) }) {
             if (download in downloadQueue) {
                 throw PauseDownloadException()
             } else {
